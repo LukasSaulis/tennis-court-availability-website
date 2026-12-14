@@ -16,6 +16,7 @@ import { startAutoRefresh } from "./autoRefresh";
 import { readAvailability } from "./readAvailability";
 import "./App.css";
 
+const MANUAL_REFRESH_COOLDOWN_MS = 60_000;
 const REFRESH_OPTIONS = [
   // { label: "5m", ms: 300000 },
   { label: "15m", ms: 900000 },
@@ -63,7 +64,7 @@ const uiStyle = {
   controlOutline: "none",
 };
 
-const selectStyle = {
+const controlStyle = {
   width: 130,
   height: uiStyle.controlHeight,
   padding: uiStyle.controlPadding,
@@ -200,6 +201,47 @@ function matchesTravelPrice(bucket: TravelPriceBucket, price: number) {
   if (bucket === "2 - 3") return price >= 2 && price < 3;
   if (bucket === "3 - 4") return price >= 3 && price < 4;
   return price >= 4;
+}
+
+function RefreshButton({ onRefresh }: { onRefresh: () => void }) {
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  function handleClick() {
+    // Lock synchronously, even before React renders the disabled button.
+    if (timer.current !== undefined) return;
+    const deadline = Date.now() + MANUAL_REFRESH_COOLDOWN_MS;
+
+    function updateCountdown() {
+      const remaining = Math.max(0, deadline - Date.now());
+      setSecondsLeft(Math.ceil(remaining / 1000));
+      timer.current = remaining > 0
+        ? window.setTimeout(updateCountdown, Math.min(remaining, 1000))
+        : undefined;
+    }
+
+    updateCountdown();
+    onRefresh();
+  }
+
+  const disabled = secondsLeft > 0;
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      disabled={disabled}
+      style={{
+        ...controlStyle,
+        cursor: disabled ? "not-allowed" : "pointer",
+        opacity: disabled ? 0.65 : 1,
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      {disabled ? `Refresh (${secondsLeft}s)` : "Refresh"}
+    </button>
+  );
 }
 
 function MultiSelectDropdown({
@@ -962,7 +1004,7 @@ export default function App() {
               value={mode}
               onChange={(event) => setMode(event.target.value as Mode)}
               aria-description="Working limits weekday starts to 6pm or later. Vacation includes all times on the next refresh."
-              style={selectStyle}
+              style={controlStyle}
             >
               <option value="working">Working</option>
               <option value="vacation">Vacation</option>
@@ -975,7 +1017,7 @@ export default function App() {
               value={test ? "yes" : "no"}
               onChange={(event) => changeTest(event.target.value === "yes")}
               aria-description="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm."
-              style={selectStyle}
+              style={controlStyle}
             >
               <option value="yes">Yes</option>
               <option value="no">No</option>
@@ -987,7 +1029,7 @@ export default function App() {
             <select
               ref={refreshSelectRef}
               defaultValue={1_800_000}
-              style={selectStyle}
+              style={controlStyle}
             >
               {REFRESH_OPTIONS.map((o) => (
                 <option key={o.ms} value={o.ms} style={{ background: "#0b1220" }}>
@@ -997,26 +1039,7 @@ export default function App() {
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void fetchGrid(settings)}
-            style={{
-              height: uiStyle.controlHeight,
-              padding: uiStyle.controlPadding,
-              borderRadius: uiStyle.controlBorderRadius,
-              border: uiStyle.controlBorder,
-              background: uiStyle.controlBackground,
-              color: "inherit",
-              outline: uiStyle.controlOutline,
-              fontFamily: uiStyle.textFontFamily,
-              fontSize: uiStyle.textFontSize,
-              fontWeight: uiStyle.textFontWeight,
-              cursor: "pointer",
-              boxSizing: "border-box",
-            }}
-          >
-            Refresh
-          </button>
+          <RefreshButton onRefresh={() => void fetchGrid(settings)} />
 
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <b>Last Refresh:</b> {updated}
