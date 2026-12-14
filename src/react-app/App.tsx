@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { startAutoRefresh } from "./autoRefresh";
 import "./App.css";
 
 const REFRESH_OPTIONS = [
@@ -650,36 +651,37 @@ export default function App() {
   const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>(INITIAL_SELECTED_VENUE_IDS);
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(INITIAL_SELECTED_VENUE_IDS);
 
-  const [refreshMs, setRefreshMs] = useState<number>(1_800_000);
-  const refreshTimerRef = useRef<number | null>(null);
+  const refreshSelectRef = useRef<HTMLSelectElement>(null);
   const hasFetchedInitiallyRef = useRef(false);
+  const gridRequestRef = useRef<AbortController | null>(null);
 
-  const appliedScrapeableSelected = useMemo(
-    () => SCRAPEABLE_VENUE_IDS.filter((id) => appliedVenueIds.includes(id)),
-    [appliedVenueIds]
-  );
-
-  const fetchGrid = useCallback(async (venueIds: string[] = appliedVenueIds) => {
+  const fetchGrid = useCallback(async (venueIds: string[]) => {
+    gridRequestRef.current?.abort();
     const nextScrapeableSelected = SCRAPEABLE_VENUE_IDS.filter((id) => venueIds.includes(id));
-
-    setAppliedVenueIds(venueIds);
-
+    setError(null);
     if (nextScrapeableSelected.length === 0) {
+      setAppliedVenueIds([]);
       setData(null);
       return;
     }
+
+    const request = new AbortController();
+    gridRequestRef.current = request;
     try {
-      setError(null);
       const res = await fetch(
         `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=8`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: request.signal }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setData((await res.json()) as GridResponse);
+      const grid = (await res.json()) as GridResponse;
+      if (request.signal.aborted) return;
+      setAppliedVenueIds(nextScrapeableSelected);
+      setData(grid);
     } catch (e) {
+      if (request.signal.aborted) return;
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [appliedVenueIds]);
+  }, []);
 
   useEffect(() => {
     if (hasFetchedInitiallyRef.current) {
@@ -689,20 +691,6 @@ export default function App() {
     hasFetchedInitiallyRef.current = true;
     void fetchGrid(INITIAL_SELECTED_VENUE_IDS);
   }, [fetchGrid]);
-
-  useEffect(() => {
-    if (refreshTimerRef.current) {
-      window.clearInterval(refreshTimerRef.current);
-      refreshTimerRef.current = null;
-    }
-    if (refreshMs > 0) {
-      refreshTimerRef.current = window.setInterval(fetchGrid, refreshMs);
-    }
-    return () => {
-      if (refreshTimerRef.current) window.clearInterval(refreshTimerRef.current);
-      refreshTimerRef.current = null;
-    };
-  }, [refreshMs, fetchGrid]);
 
   const updated = useMemo(() => {
     if (!data?.generated_at) return "—";
@@ -720,7 +708,7 @@ export default function App() {
     slotDetailsCache.current.clear();
     const grouped = new Map<string, SlotDetail[]>();
     for (const vs of data.venue_slots) {
-      const key = `${appliedScrapeableSelected.join(",")}|${vs.date}|${vs.time}`;
+      const key = `${appliedVenueIds.join(",")}|${vs.date}|${vs.time}`;
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key)!.push(vs);
     }
@@ -734,7 +722,7 @@ export default function App() {
         })
       );
     }
-  }, [data, appliedScrapeableSelected, courtById]);
+  }, [data, appliedVenueIds, courtById]);
 
   const courtsMatchingNonVenueFilters = useMemo(() => {
     return COURTS.filter((court) => {
@@ -800,16 +788,24 @@ export default function App() {
     return courtsMatchingNonVenueFilters.filter((court) => selectedVenueIds.includes(court.id));
   }, [courtsMatchingNonVenueFilters, selectedVenueIds]);
 
+  const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
+  const readVenueIds = useEffectEvent(() => matchingVenueIds);
+
+  useEffect(() => {
+    const select = refreshSelectRef.current;
+    if (select) return startAutoRefresh(select, readVenueIds, fetchGrid);
+  }, [fetchGrid]);
+
   const openSlotDialog = useCallback(
     async (date: string, time: string, count: number) => {
-      if (count <= 0 || appliedScrapeableSelected.length === 0) {
+      if (count <= 0 || appliedVenueIds.length === 0) {
         return;
       }
 
       setActiveSlotDialog({ date, time, title: formatSlotDialogTitle(date, time) });
       setSlotDetailsError(null);
 
-      const cacheKey = `${appliedScrapeableSelected.join(",")}|${date}|${time}`;
+      const cacheKey = `${appliedVenueIds.join(",")}|${date}|${time}`;
       const cached = slotDetailsCache.current.get(cacheKey);
       if (cached) {
         setSlotDetails(cached);
@@ -822,7 +818,7 @@ export default function App() {
 
       try {
         const res = await fetch(
-          `/api/slot-details?venues=${appliedScrapeableSelected.join(",")}&date=${date}&time=${time}`,
+          `/api/slot-details?venues=${appliedVenueIds.join(",")}&date=${date}&time=${time}`,
           { cache: "no-store" }
         );
 
@@ -845,7 +841,7 @@ export default function App() {
         setSlotDetailsLoading(false);
       }
     },
-    [appliedScrapeableSelected, courtById]
+    [appliedVenueIds, courtById]
   );
 
   useEffect(() => {
@@ -968,8 +964,8 @@ export default function App() {
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <b>Auto-refresh:</b>
             <select
-              value={refreshMs}
-              onChange={(e) => setRefreshMs(Number(e.target.value))}
+              ref={refreshSelectRef}
+              defaultValue={1_800_000}
               style={{
                 width: 130,
                 height: uiStyle.controlHeight,
@@ -996,7 +992,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => void fetchGrid(selectedVenueIds)}
+            onClick={() => void fetchGrid(matchingVenueIds)}
             style={{
               height: uiStyle.controlHeight,
               padding: uiStyle.controlPadding,
@@ -1035,7 +1031,13 @@ export default function App() {
         </div>
       )}
 
-      {!data && !error && <div style={{ marginTop: uiStyle.loadingMarginTop }}>Loading…</div>}
+      {!data && !error && (
+        <div style={{ marginTop: uiStyle.loadingMarginTop }}>
+          {appliedVenueIds.length > 0
+            ? "Loading…"
+            : matchingVenueIds.length > 0 ? "Waiting for refresh…" : "No venues selected."}
+        </div>
+      )}
 
       {data && (() => {
         const slotMap = new Map<string, number>();
