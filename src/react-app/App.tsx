@@ -177,7 +177,7 @@ function MultiSelectDropdown({
   onSelectAll = () => setSelectedValues(options.map((option) => option.value)),
   searchable = false,
   width = 140,
-  showClear = false,
+  showOnlyButton = false,
 }: {
   title: string;
   options: Option[];
@@ -186,7 +186,7 @@ function MultiSelectDropdown({
   onSelectAll?: () => void;
   searchable?: boolean;
   width?: number;
-  showClear?: boolean;
+  showOnlyButton?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -213,8 +213,8 @@ function MultiSelectDropdown({
   }, [options, search]);
 
   const summary = useMemo(() => {
-    if (options.length > 0 && selectedValues.length === options.length) return "All";
-    if (selectedValues.length === 0) return "None";
+    if (options.length === 0) return "No matching venues";
+    if (selectedValues.length === options.length) return "All";
     const selectedLabels = options.filter((o) => selectedValues.includes(o.value)).map((o) => o.label);
 
     if (selectedLabels.length <= 2) return selectedLabels.join(", ");
@@ -226,7 +226,8 @@ function MultiSelectDropdown({
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <b>{title}:</b>
         <div
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => options.length > 0 && setOpen((v) => !v)}
+          aria-disabled={options.length === 0}
           style={{
             width,
             height: uiStyle.controlHeight,
@@ -239,7 +240,7 @@ function MultiSelectDropdown({
             fontFamily: uiStyle.textFontFamily,
             fontSize: uiStyle.textFontSize,
             fontWeight: uiStyle.textFontWeight,
-            cursor: "pointer",
+            cursor: options.length ? "pointer" : "not-allowed",
             userSelect: "none",
             display: "flex",
             justifyContent: "flex-start",
@@ -263,7 +264,7 @@ function MultiSelectDropdown({
         </div>
       </div>
 
-      {open && (
+      {open && options.length > 0 && (
         <div
           style={{
             position: "absolute",
@@ -314,41 +315,21 @@ function MultiSelectDropdown({
               <div style={{ fontSize: uiStyle.labelFontSize, fontWeight: uiStyle.labelFontWeight }}>{title}</div>
             )}
 
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                type="button"
-                onClick={onSelectAll}
-                style={{
-                  height: uiStyle.controlHeight,
-                  padding: "0 10px",
-                  borderRadius: uiStyle.controlBorderRadius,
-                  border: uiStyle.controlBorder,
-                  background: uiStyle.controlBackground,
-                  color: "inherit",
-                  cursor: "pointer",
-                }}
-              >
-                All
-              </button>
-
-              {showClear && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedValues([])}
-                  style={{
-                    height: uiStyle.controlHeight,
-                    padding: "0 10px",
-                    borderRadius: uiStyle.controlBorderRadius,
-                    border: uiStyle.controlBorder,
-                    background: uiStyle.controlBackground,
-                    color: "inherit",
-                    cursor: "pointer",
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={onSelectAll}
+              style={{
+                height: uiStyle.controlHeight,
+                padding: "0 10px",
+                borderRadius: uiStyle.controlBorderRadius,
+                border: uiStyle.controlBorder,
+                background: uiStyle.controlBackground,
+                color: "inherit",
+                cursor: "pointer",
+              }}
+            >
+              All
+            </button>
           </div>
 
           <div
@@ -360,33 +341,60 @@ function MultiSelectDropdown({
           >
             {filteredOptions.map((o) => {
               const checked = selectedValues.includes(o.value);
+              const lastChecked = checked && selectedValues.length === 1;
               return (
-                <label
+                <div
                   key={o.value}
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 10,
-                    padding: uiStyle.dropdownItemPadding,
                     borderRadius: 10,
-                    cursor: "pointer",
                     background: checked ? "rgba(0, 160, 140, 0.18)" : "transparent",
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedValues(Array.from(new Set([...selectedValues, o.value])));
-                      } else {
-                        setSelectedValues(selectedValues.filter((v) => v !== o.value));
-                      }
+                  <label
+                    title={lastChecked ? "Select another option before unchecking this one." : undefined}
+                    style={{
+                      flex: 1,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: uiStyle.dropdownItemPadding,
+                      cursor: lastChecked ? "not-allowed" : "pointer",
                     }}
-                    style={{ width: 16, height: 16 }}
-                  />
-                  <span style={{ opacity: 0.95 }}>{o.label}</span>
-                </label>
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={lastChecked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedValues([...selectedValues, o.value]);
+                        } else if (!lastChecked) {
+                          setSelectedValues(selectedValues.filter((v) => v !== o.value));
+                        }
+                      }}
+                      style={{ width: 16, height: 16, flexShrink: 0 }}
+                    />
+                    <span style={{ opacity: 0.95 }}>{o.label}</span>
+                  </label>
+                  {showOnlyButton && !lastChecked && (
+                    <button
+                      type="button"
+                      aria-label={`Select only ${o.label}`}
+                      onClick={() => setSelectedValues([o.value])}
+                      style={{
+                        padding: "4px 8px",
+                        border: uiStyle.controlBorder,
+                        background: uiStyle.controlBackground,
+                        color: "inherit",
+                        fontSize: 12,
+                      }}
+                    >
+                      Only
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -573,7 +581,7 @@ export default function App() {
   const [selectedCourtQualities, setSelectedCourtQualities] = useState<string[]>(defaultSelectedCourtQualities);
   const [selectedTowerHamlets, setSelectedTowerHamlets] = useState<string[]>(defaultSelectedTowerHamlets);
 
-  // All follows the filters. Clear and individually checked venues stay explicit.
+  // All follows the filters. Keep manual choices when filters temporarily hide them.
   const [manualVenueIds, setManualVenueIds] = useState<string[] | null>(null);
 
   const courtsMatchingNonVenueFilters = useMemo(() => {
@@ -617,7 +625,8 @@ export default function App() {
 
   const filteredCourts = useMemo(() => {
     if (manualVenueIds === null) return courtsMatchingNonVenueFilters;
-    return courtsMatchingNonVenueFilters.filter((court) => manualVenueIds.includes(court.id));
+    const selected = courtsMatchingNonVenueFilters.filter((court) => manualVenueIds.includes(court.id));
+    return selected.length > 0 ? selected : courtsMatchingNonVenueFilters;
   }, [courtsMatchingNonVenueFilters, manualVenueIds]);
 
   const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
@@ -868,8 +877,8 @@ export default function App() {
             setSelectedValues={setManualVenueIds}
             onSelectAll={() => setManualVenueIds(null)}
             searchable
-            showClear
-            width={460}
+            showOnlyButton
+            width={330}
           />
 
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -946,7 +955,7 @@ export default function App() {
         <div style={{ marginTop: uiStyle.loadingMarginTop }}>
           {appliedVenueIds.length > 0
             ? "Loading…"
-            : matchingVenueIds.length > 0 ? "Waiting for refresh…" : "No venues selected."}
+            : matchingVenueIds.length > 0 ? "Waiting for refresh…" : "No venues match these filters."}
         </div>
       )}
 
@@ -1217,7 +1226,7 @@ export default function App() {
               </span>
             </Fragment>
           );
-        }) : "None"}
+        }) : "No venues match these filters."}
       </div>
     </div>
   );
