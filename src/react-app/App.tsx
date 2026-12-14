@@ -961,7 +961,7 @@ export default function App() {
             <select
               value={mode}
               onChange={(event) => setMode(event.target.value as Mode)}
-              title="Working limits weekday starts to 6pm or later. Vacation includes all times on the next refresh."
+              aria-description="Working limits weekday starts to 6pm or later. Vacation includes all times on the next refresh."
               style={selectStyle}
             >
               <option value="working">Working</option>
@@ -974,7 +974,7 @@ export default function App() {
             <select
               value={test ? "yes" : "no"}
               onChange={(event) => changeTest(event.target.value === "yes")}
-              title="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm."
+              aria-description="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm."
               style={selectStyle}
             >
               <option value="yes">Yes</option>
@@ -1309,7 +1309,7 @@ export default function App() {
           return (
             <Fragment key={court.id}>
               {index > 0 && ", "}
-              <span style={{ color: scan?.color }} title={label} aria-description={label}>
+              <span style={{ color: scan?.color }} aria-description={label}>
                 {court.label}
               </span>
             </Fragment>
