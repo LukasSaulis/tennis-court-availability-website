@@ -2,12 +2,27 @@ export const AVAILABILITY_STREAM = "application/x-ndjson";
 
 export type Mode = "working" | "vacation";
 export const DEFAULT_MODE: Mode = "working";
+export type ScanMode = Mode | "test";
+export const TEST_SCAN = {
+  venueId: "barley_lane_rec_ground",
+  daysAhead: 2,
+  startTime: "10:00",
+  endTime: "20:00",
+} as const;
+
+export type SlotWindow = { startTime: string; endTime: string };
 
 // The ISO date is already the London booking date. Keep its weekday independent
 // of the machine's time zone and of British Summer Time.
-export function earliestSlotTime(dateISO: string, mode: Mode): string {
+export function slotWindow(dateISO: string, mode: ScanMode): SlotWindow {
+  if (mode === "test") return TEST_SCAN;
   const weekday = new Date(dateISO + "T00:00:00Z").getUTCDay();
-  return mode === "working" && weekday >= 1 && weekday <= 5 ? "18:00" : "00:00";
+  const startTime = mode === "working" && weekday >= 1 && weekday <= 5 ? "18:00" : "00:00";
+  return { startTime, endTime: "24:00" };
+}
+
+export function includesStartTime(window: SlotWindow, time: string) {
+  return time >= window.startTime && time <= window.endTime;
 }
 
 export type Day = { date: string; label: string };

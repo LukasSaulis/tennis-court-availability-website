@@ -1,15 +1,18 @@
 import {
   AVAILABILITY_STREAM,
   DEFAULT_MODE,
-  earliestSlotTime,
+  TEST_SCAN,
+  includesStartTime,
+  slotWindow,
   type AvailabilityMessage,
   type AvailabilitySlot,
   type Day,
   type GridResponse,
-  type Mode,
+  type ScanMode,
   type ScanStatus,
   type SlotDetail,
   type SlotDetailsResponse,
+  type SlotWindow,
   type VenueScan,
 } from "../availability.ts";
 
@@ -152,10 +155,21 @@ const VENUES: Record<string, VenueConfig> = {
   woodcock_park: { id: "woodcock_park", path: "https://clubspark.lta.org.uk/WoodcockPark/Booking/BookByDate#?date=2026-03-31&role=guest", towerHamlets: false, courtNum: 4, courtPrefix: "Court", courtTime: "1h" },
 };
 
+function requestedVenues(url: URL, mode: ScanMode): VenueConfig[] {
+  if (mode === "test") return [VENUES[TEST_SCAN.venueId]];
+  const venueParam = url.searchParams.get("venues") || Object.keys(VENUES).join(",");
+  return venueParam
+    .split(",")
+    .map((id) => VENUES[normalizeVenueId(id)])
+    .filter((venue): venue is VenueConfig => Boolean(venue));
+}
+
 export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    const mode: Mode = url.searchParams.get("mode")?.toLowerCase() === "vacation" ? "vacation" : DEFAULT_MODE;
+    const test = url.searchParams.get("test")?.toLowerCase() !== "no";
+    const mode: ScanMode = test ? "test"
+      : url.searchParams.get("mode")?.toLowerCase() === "vacation" ? "vacation" : DEFAULT_MODE;
 
     if (url.pathname === "/api/health") {
       return json({
@@ -200,7 +214,6 @@ export default {
 
     if (url.pathname === "/api/slot-details") {
       try {
-        const venueParam = url.searchParams.get("venues") || Object.keys(VENUES).join(",");
         const dateISO = url.searchParams.get("date");
         const time = url.searchParams.get("time");
 
@@ -212,12 +225,7 @@ export default {
           return json({ error: "Expected time in HH:MM format" }, 400);
         }
 
-        const validVenues = venueParam
-          .split(",")
-          .map((v) => normalizeVenueId(v))
-          .filter(Boolean)
-          .map((id) => VENUES[id])
-          .filter((v): v is VenueConfig => Boolean(v));
+        const validVenues = requestedVenues(url, mode);
 
         if (validVenues.length === 0) {
           return json(
@@ -226,11 +234,12 @@ export default {
           );
         }
 
-        const startTime = earliestSlotTime(dateISO, mode);
-        const scrapeResults = time < startTime
+        const window = slotWindow(dateISO, mode);
+        const wrongDate = test && dateISO !== addDaysToISO(getTodayISOInLondon(), TEST_SCAN.daysAhead);
+        const scrapeResults = wrongDate || !includesStartTime(window, time)
           ? []
           : await mapWithConcurrency(validVenues, SCRAPE_CONCURRENCY, (venue) =>
-              scrapeVenueForDateWithRetry(venue, dateISO, startTime)
+              scrapeVenueForDateWithRetry(venue, dateISO, window)
             );
 
         const venues: SlotDetail[] = scrapeResults
@@ -267,15 +276,7 @@ export default {
 
     if (url.pathname === "/api/availability") {
       try {
-        const venueParam = url.searchParams.get("venues") || Object.keys(VENUES).join(",");
-        const days = clampInt(url.searchParams.get("days"), 1, 14, 8);
-
-        const validVenues = venueParam
-          .split(",")
-          .map((v) => normalizeVenueId(v))
-          .filter(Boolean)
-          .map((id) => VENUES[id])
-          .filter((v): v is VenueConfig => Boolean(v));
+        const validVenues = requestedVenues(url, mode);
 
         if (validVenues.length === 0) {
           return json(
@@ -285,10 +286,11 @@ export default {
         }
 
         const todayISO = getTodayISOInLondon();
-
+        const days = test ? 1 : clampInt(url.searchParams.get("days"), 1, 14, 8);
+        const offset = test ? TEST_SCAN.daysAhead : 0;
         const dayList: Day[] = [];
         for (let i = 0; i < days; i++) {
-          const dateISO = addDaysToISO(todayISO, i);
+          const dateISO = addDaysToISO(todayISO, offset + i);
           dayList.push({ date: dateISO, label: formatDayLabelFromISO(dateISO) });
         }
 
@@ -316,17 +318,17 @@ export default {
 async function scanAvailability(
   venues: VenueConfig[],
   days: Day[],
-  mode: Mode,
+  mode: ScanMode,
   onVenue?: (result: VenueScan) => void,
   signal?: AbortSignal
 ): Promise<GridResponse> {
-  const scanDays = days.map(({ date }) => ({ date, startTime: earliestSlotTime(date, mode) }));
+  const scanDays = days.map(({ date }) => ({ date, window: slotWindow(date, mode) }));
   const statuses: Record<string, ScanStatus> = {};
   const results = await mapWithConcurrency(venues, SCRAPE_CONCURRENCY, async (venue) => {
     const scans: VenueDayScan[] = [];
     for (const day of scanDays) {
       signal?.throwIfAborted();
-      scans.push(await scrapeVenueForDateWithRetry(venue, day.date, day.startTime));
+      scans.push(await scrapeVenueForDateWithRetry(venue, day.date, day.window));
     }
 
     const status = scans.some((scan) => scan.failed) ? "failed" : "success";
@@ -355,7 +357,7 @@ async function scanAvailability(
   const sortedTimes = [...allTimesSet].sort(compareHHMM);
   for (const time of sortedTimes) {
     for (const day of scanDays) {
-      if (time < day.startTime) continue;
+      if (!includesStartTime(day.window, time)) continue;
       slots.push({ time, date: day.date, count: countMap.get(`${time}|${day.date}`) ?? 0 });
     }
   }
@@ -386,7 +388,7 @@ async function scanAvailability(
   };
 }
 
-function streamAvailability(venues: VenueConfig[], days: Day[], mode: Mode): Response {
+function streamAvailability(venues: VenueConfig[], days: Day[], mode: ScanMode): Response {
   const encoder = new TextEncoder();
   const abort = new AbortController();
   const body = new ReadableStream<Uint8Array>({
@@ -613,7 +615,7 @@ function buildClubSparkApiUrl(venue: VenueConfig, dateISO: string): string {
   throw new Error(`Cannot build ClubSpark API URL for venue ${venue.id}`);
 }
 
-async function getClubSparkGuestAdvanceBookingDays(venue: VenueConfig): Promise<number | null> {
+async function getClubSparkGuestAdvanceBookingDays(venue: VenueConfig, dateISO: string): Promise<number | null> {
   const override = CLUBSPARK_GUEST_BOOKING_WINDOW_OVERRIDES[venue.id];
   if (override !== undefined) {
     return override;
@@ -624,7 +626,7 @@ async function getClubSparkGuestAdvanceBookingDays(venue: VenueConfig): Promise<
   }
 
   try {
-    const res = await fetch(buildVenueUrl(venue, getTodayISOInLondon()), {
+    const res = await fetch(buildVenueUrl(venue, dateISO), {
       headers: {
         "User-Agent": "Mozilla/5.0",
         "Cache-Control": "no-cache",
@@ -679,15 +681,16 @@ function inferGuestAdvanceBookingDaysFromHtml(html: string): number | null {
   return Math.min(...candidates);
 }
 
-function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, dateISO: string, startTime: string): Slot[] {
+function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, dateISO: string, window: SlotWindow): Slot[] {
   const slots: Slot[] = [];
   const escapedPrefix = courtPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const todayISO = getTodayISOInLondon();
   const earliestMinute = Math.max(
-    timeToMinutes(startTime),
+    timeToMinutes(window.startTime),
     dateISO === todayISO ? getCurrentMinutesInLondon() + 1 : 0
   );
 
+  const latestMinute = timeToMinutes(window.endTime);
   let matchedCourt = false;
   for (const resource of data.Resources) {
     const name: string = resource.Name ?? "";
@@ -712,7 +715,7 @@ function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, da
         // Jump to the first eligible start without changing the venue's interval alignment.
         const skip = Math.max(0, Math.ceil((earliestMinute - session.StartTime) / interval));
         const firstStart = session.StartTime + skip * interval;
-        for (let t = firstStart; t + interval <= session.EndTime; t += interval) {
+        for (let t = firstStart; t <= latestMinute && t + interval <= session.EndTime; t += interval) {
           slots.push({
             time: minutesToTime(t),
             court: name,
@@ -735,8 +738,8 @@ function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, da
   });
 }
 
-async function scrapeClubSparkVenue(venue: VenueConfig, dateISO: string, startTime: string): Promise<VenueDayScan> {
-  const guestAdvanceBookingDays = await getClubSparkGuestAdvanceBookingDays(venue);
+async function scrapeClubSparkVenue(venue: VenueConfig, dateISO: string, window: SlotWindow): Promise<VenueDayScan> {
+  const guestAdvanceBookingDays = await getClubSparkGuestAdvanceBookingDays(venue, dateISO);
   const daysAhead = daysBetweenISO(getTodayISOInLondon(), dateISO);
 
   if (guestAdvanceBookingDays !== null && daysAhead > guestAdvanceBookingDays) {
@@ -761,7 +764,7 @@ async function scrapeClubSparkVenue(venue: VenueConfig, dateISO: string, startTi
   if (!Array.isArray(data?.Resources)) {
     throw new Error(`Invalid ClubSpark response for ${venue.id} on ${dateISO}`);
   }
-  const slots = normalizeSlotsForVenue(venue, parseClubSparkResponse(data, venue.courtPrefix, dateISO, startTime));
+  const slots = normalizeSlotsForVenue(venue, parseClubSparkResponse(data, venue.courtPrefix, dateISO, window));
 
   return { venue: venue.id, date: dateISO, slots };
 }
@@ -813,11 +816,11 @@ async function scrapeGladstoneCalendarVenue(venue: VenueConfig, dateISO: string)
   return { venue: venue.id, date: dateISO, slots };
 }
 
-async function scrapeVenueForDate(venue: VenueConfig, dateISO: string, startTime: string): Promise<VenueDayScan> {
+async function scrapeVenueForDate(venue: VenueConfig, dateISO: string, window: SlotWindow): Promise<VenueDayScan> {
   const scraperType = detectScraperType(venue);
 
   if (scraperType === "clubspark_lta" || scraperType === "clubspark_newham") {
-    return await scrapeClubSparkVenue(venue, dateISO, startTime);
+    return await scrapeClubSparkVenue(venue, dateISO, window);
   }
 
   if (scraperType === "better_bookings") {
@@ -864,17 +867,17 @@ async function scrapeVenueForDate(venue: VenueConfig, dateISO: string, startTime
 async function scrapeVenueForDateWithRetry(
   venue: VenueConfig,
   dateISO: string,
-  startTime: string
+  window: SlotWindow
 ): Promise<VenueDayScan> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= SCRAPE_RETRIES; attempt++) {
     try {
-      const scan = await scrapeVenueForDate(venue, dateISO, startTime);
+      const scan = await scrapeVenueForDate(venue, dateISO, window);
       // Validate daily pages before filtering. A venue with only morning slots
       // still loaded successfully, and full-day caches must work in both modes.
-      if (startTime === "00:00") return scan;
-      return { ...scan, slots: scan.slots.filter((slot) => slot.time >= startTime) };
+      if (window.startTime === "00:00" && window.endTime === "24:00") return scan;
+      return { ...scan, slots: scan.slots.filter((slot) => includesStartTime(window, slot.time)) };
     } catch (error) {
       lastError = error;
     }

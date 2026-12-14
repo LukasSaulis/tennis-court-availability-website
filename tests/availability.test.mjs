@@ -5,7 +5,7 @@ import { readAvailability } from "../src/react-app/readAvailability.ts";
 import worker from "../src/worker/index.ts";
 
 function scan(venues, days = 1, accept = "application/json", mode) {
-  const url = new URL(`https://test.local/api/availability?venues=${venues}&days=${days}`);
+  const url = new URL(`https://test.local/api/availability?test=no&venues=${venues}&days=${days}`);
   if (mode) url.searchParams.set("mode", mode);
   return worker.fetch(new Request(url, { headers: { Accept: accept } }));
 }
@@ -14,6 +14,64 @@ function courtPage(status, times = ["6pm"]) {
   return new Response(times.map((time) => `<tr><th class="time">${time}</th>
     <td><span class="button ${status}">Court 1<span class="price"></span></span></td></tr>`).join(""));
 }
+
+function mockBarleyLane(t) {
+  return t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.includes("GetVenueSessions")) return new Response("Book up to 7 days in advance");
+    const Sessions = [{ Category: 0, StartTime: 9 * 60, EndTime: 22 * 60, Interval: 60 }];
+    return Response.json({ Resources: [{ Name: "Court 1", Days: [{ Sessions }] }] });
+  });
+}
+
+test("Test defaults to Barley Lane only, two London calendar days ahead, overriding Working and venue filters", async (t) => {
+  // Sunday night UTC is already Monday in London. Two days ahead crosses into July.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-28T23:30:00Z") });
+  const upstream = mockBarleyLane(t);
+  const request = new Request("https://test.local/api/availability?mode=working&venues=st_johns_park,west_ham_park&days=14", {
+    headers: { Accept: AVAILABILITY_STREAM },
+  });
+  const progress = [];
+  const grid = await readAvailability(await worker.fetch(request), (event) => progress.push(event));
+  assert.deepEqual(progress, [{ type: "venue", venue_id: "barley_lane_rec_ground", status: "success" }]);
+  assert.deepEqual(grid.venue_scan_status, { barley_lane_rec_ground: "success" });
+  assert.deepEqual(grid.days.map((day) => day.date), ["2026-07-01"]);
+  const expected = Array.from({ length: 11 }, (_, i) => `${10 + i}:00`);
+  assert.deepEqual(grid.slots.map((slot) => slot.time), expected);
+  assert.deepEqual(grid.venue_slots.map((slot) => slot.time), expected);
+  assert.ok(grid.venue_slots.every((slot) => slot.venue_id === "barley_lane_rec_ground" && slot.date === "2026-07-01"));
+  const urls = upstream.mock.calls.map((call) => call.arguments[0]);
+  assert.ok(urls.every((url) => url.includes("BarleyLaneRecGround") && url.includes("2026-07-01")));
+  assert.equal(urls.filter((url) => url.includes("GetVenueSessions")).length, 1);
+});
+
+test("Test recalculates the target date each refresh and ignores Vacation and invalid venue selections", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T23:59:59Z") });
+  mockBarleyLane(t);
+  const url = "https://test.local/api/availability?test=yes&mode=vacation&venues=unknown&days=8";
+  const first = await (await worker.fetch(new Request(url))).json();
+  assert.deepEqual(first.days.map((day) => day.date), ["2027-01-01"]);
+  assert.equal(first.slots[0].time, "10:00");
+  assert.equal(first.slots.at(-1).time, "20:00");
+  t.mock.timers.tick(1000);
+  const next = await (await worker.fetch(new Request(url))).json();
+  assert.deepEqual(next.days.map((day) => day.date), ["2027-01-02"]);
+});
+
+test("Test slot details are restricted to the same venue, date and inclusive start times", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
+  const upstream = mockBarleyLane(t);
+  async function details(date, time) {
+    const url = `https://test.local/api/slot-details?test=yes&venues=st_johns_park&mode=working&date=${date}&time=${time}`;
+    const result = await (await worker.fetch(new Request(url))).json();
+    return result.venues.map((venue) => venue.venue_id);
+  }
+  assert.deepEqual(await details("2026-12-15", "18:00"), []);
+  assert.deepEqual(await details("2026-12-16", "09:59"), []);
+  assert.deepEqual(await details("2026-12-16", "20:01"), []);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.deepEqual(await details("2026-12-16", "10:00"), ["barley_lane_rec_ground"]);
+  assert.deepEqual(await details("2026-12-16", "20:00"), ["barley_lane_rec_ground"]);
+});
 
 test("Working defaults to 18:00 on London weekdays and keeps the entire weekend", async (t) => {
   // Thursday in UTC, Friday in London.
@@ -59,7 +117,7 @@ test("ClubSpark starts stay aligned to their booking intervals across the cutoff
 test("weekday slot details before 18:00 skip upstream requests only in Working mode", async (t) => {
   const upstream = t.mock.method(globalThis, "fetch", async () => courtPage("available", ["5:59pm", "6pm"]));
   async function details(date, time, mode) {
-    const request = new Request(`https://test.local/api/slot-details?venues=st_johns_park&date=${date}&time=${time}&mode=${mode}`);
+    const request = new Request(`https://test.local/api/slot-details?test=no&venues=st_johns_park&date=${date}&time=${time}&mode=${mode}`);
     const result = await (await worker.fetch(request)).json();
     return result.venues.length;
   }

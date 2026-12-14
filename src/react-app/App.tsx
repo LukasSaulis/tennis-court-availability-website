@@ -2,9 +2,12 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useS
 import {
   AVAILABILITY_STREAM,
   DEFAULT_MODE,
-  earliestSlotTime,
+  TEST_SCAN,
+  includesStartTime,
+  slotWindow,
   type GridResponse,
   type Mode,
+  type ScanMode,
   type ScanStatus,
   type SlotDetail,
   type SlotDetailsResponse,
@@ -107,7 +110,11 @@ const scanStyles = {
 
 type HoverCell = { ti: number; di: number } | null;
 type ActiveSlotDialog = { date: string; time: string; title: string } | null;
-type ScanSettings = { venueIds: string[]; mode: Mode };
+type ScanSettings = { venueIds: string[]; mode: ScanMode };
+
+function scanParams(mode: ScanMode) {
+  return mode === "test" ? "test=yes" : `test=no&mode=${mode}`;
+}
 
 type IndoorsOption = "Yes" | "No";
 type FloodlightsOption = "Yes" | "No";
@@ -590,6 +597,7 @@ const defaultSelectedCourtQualities = ["Great", "Good", "Unconfirmed"];
 const defaultSelectedTowerHamlets = towerHamletsOptions.map((o) => o.value);
 
 const SCRAPEABLE_VENUE_IDS = COURTS.map((court) => court.id);
+const TEST_COURTS = COURTS.filter((court) => court.id === TEST_SCAN.venueId);
 
 export default function App() {
   const [data, setData] = useState<GridResponse | null>(null);
@@ -613,6 +621,8 @@ export default function App() {
   // All follows the filters. Keep manual choices when filters temporarily hide them.
   const [manualVenueIds, setManualVenueIds] = useState<string[] | null>(null);
   const [mode, setMode] = useState<Mode>(DEFAULT_MODE);
+  const [test, setTest] = useState(true);
+  const scanMode = test ? "test" : mode;
 
   const courtsMatchingNonVenueFilters = useMemo(() => {
     return COURTS.filter((court) => {
@@ -659,14 +669,29 @@ export default function App() {
     return selected.length > 0 ? selected : courtsMatchingNonVenueFilters;
   }, [courtsMatchingNonVenueFilters, manualVenueIds]);
 
-  const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
-  const readSettings = useEffectEvent(() => ({ venueIds: matchingVenueIds, mode }));
+  // Keep the user's regular selection editable while Test overrides the scan.
+  const selectedVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
+  const matchingCourts = test ? TEST_COURTS : filteredCourts;
+  const matchingVenueIds = test ? [TEST_SCAN.venueId] : selectedVenueIds;
+  const settings: ScanSettings = { venueIds: matchingVenueIds, mode: scanMode };
+  const readSettings = useEffectEvent(() => settings);
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
   const [scanStatuses, setScanStatuses] = useState<Record<string, ScanStatus>>({});
 
   const refreshSelectRef = useRef<HTMLSelectElement>(null);
   const hasFetchedInitiallyRef = useRef(false);
   const gridRequestRef = useRef<AbortController | null>(null);
+
+  function changeTest(enabled: boolean) {
+    gridRequestRef.current?.abort();
+    setTest(enabled);
+    setAppliedVenueIds([]);
+    setData(null);
+    setError(null);
+    setScanStatuses({});
+    setActiveSlotDialog(null);
+    slotDetailsCache.current.clear();
+  }
 
   const fetchGrid = useCallback(async ({ venueIds, mode }: ScanSettings) => {
     gridRequestRef.current?.abort();
@@ -681,9 +706,10 @@ export default function App() {
 
     const request = new AbortController();
     gridRequestRef.current = request;
+    setAppliedVenueIds((previous) => previous.length === 0 ? nextScrapeableSelected : previous);
     try {
       const res = await fetch(
-        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=8&mode=${mode}`,
+        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=${mode === "test" ? 1 : 8}&${scanParams(mode)}`,
         { cache: "no-store", signal: request.signal, headers: { Accept: AVAILABILITY_STREAM } }
       );
       const grid = await readAvailability(res, ({ venue_id, status }) => {
@@ -722,10 +748,13 @@ export default function App() {
   // A Vacation grid may still be on screen when switching back to Working.
   const visibleSlots = useMemo(() => {
     if (!data) return [];
-    if (mode === "vacation") return data.slots;
-    const starts = new Map(data.days.map(({ date }) => [date, earliestSlotTime(date, mode)]));
-    return data.slots.filter((slot) => slot.time >= starts.get(slot.date)!);
-  }, [data, mode]);
+    if (scanMode === "vacation") return data.slots;
+    const windows = new Map(data.days.map(({ date }) => [date, slotWindow(date, scanMode)]));
+    return data.slots.filter(({ date, time }) => {
+      const window = windows.get(date);
+      return window && includesStartTime(window, time);
+    });
+  }, [data, scanMode]);
 
   // Failed scans can still return partial or cached slots.
   const showTable = data && data.days.length > 0 && visibleSlots.length > 0 &&
@@ -778,10 +807,11 @@ export default function App() {
       setSlotDetails([]);
       setSlotDetailsLoading(true);
 
+      const signal = gridRequestRef.current?.signal;
       try {
         const res = await fetch(
-          `/api/slot-details?venues=${appliedVenueIds.join(",")}&date=${date}&time=${time}&mode=${mode}`,
-          { cache: "no-store" }
+          `/api/slot-details?venues=${appliedVenueIds.join(",")}&date=${date}&time=${time}&${scanParams(scanMode)}`,
+          { cache: "no-store", signal }
         );
 
         if (!res.ok) {
@@ -789,6 +819,7 @@ export default function App() {
         }
 
         const payload = (await res.json()) as SlotDetailsResponse;
+        if (signal?.aborted) return;
         const sortedVenues = [...payload.venues].sort((a, b) => {
           const left = courtById.get(a.venue_id)?.travelDistance ?? Infinity;
           const right = courtById.get(b.venue_id)?.travelDistance ?? Infinity;
@@ -798,12 +829,12 @@ export default function App() {
         slotDetailsCache.current.set(cacheKey, sortedVenues);
         setSlotDetails(sortedVenues);
       } catch (e) {
-        setSlotDetailsError(e instanceof Error ? e.message : String(e));
+        if (!signal?.aborted) setSlotDetailsError(e instanceof Error ? e.message : String(e));
       } finally {
         setSlotDetailsLoading(false);
       }
     },
-    [appliedVenueIds, courtById, mode]
+    [appliedVenueIds, courtById, scanMode]
   );
 
   useEffect(() => {
@@ -916,7 +947,7 @@ export default function App() {
           <MultiSelectDropdown
             title="Venues"
             options={venueOptions}
-            selectedValues={matchingVenueIds}
+            selectedValues={selectedVenueIds}
             setSelectedValues={setManualVenueIds}
             onSelectAll={() => setManualVenueIds(null)}
             searchable
@@ -938,6 +969,19 @@ export default function App() {
             </select>
           </label>
 
+          <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <b>Test:</b>
+            <select
+              value={test ? "yes" : "no"}
+              onChange={(event) => changeTest(event.target.value === "yes")}
+              title="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm."
+              style={selectStyle}
+            >
+              <option value="yes">Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <b>Auto-refresh:</b>
             <select
@@ -955,7 +999,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => void fetchGrid({ venueIds: matchingVenueIds, mode })}
+            onClick={() => void fetchGrid(settings)}
             style={{
               height: uiStyle.controlHeight,
               padding: uiStyle.controlPadding,
@@ -1258,8 +1302,8 @@ export default function App() {
           fontSize: uiStyle.textFontSize,
         }}
       >
-        <b>Matching venues ({filteredCourts.length}):</b>{" "}
-        {filteredCourts.length ? filteredCourts.map((court, index) => {
+        <b>Matching venues ({matchingCourts.length}):</b>{" "}
+        {matchingCourts.length ? matchingCourts.map((court, index) => {
           const scan = scanStyles[scanStatuses[court.id]];
           const label = scan?.label ?? "No scan result yet";
           return (
