@@ -43,3 +43,12 @@
 .read-the-docs {
 	color: #888;
 }
+
+@media (prefers-color-scheme: light) {
+	.matching-venues {
+		background: #0f172b;
+		color: #fff;
+		padding: 8px 10px;
+		border-radius: 10px;
+	}
+}

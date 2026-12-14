@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { AVAILABILITY_STREAM, type GridResponse, type ScanStatus, type SlotDetail, type SlotDetailsResponse } from "../availability";
 import { startAutoRefresh } from "./autoRefresh";
+import { readAvailability } from "./readAvailability";
 import "./App.css";
 
 const REFRESH_OPTIONS = [
@@ -73,34 +75,9 @@ const tableStyle = {
   headerBorderBottom: "1px solid rgba(255,255,255,0.10)",
 };
 
-type Day = { date: string; label: string };
-
-type AvailabilitySlot = {
-  time: string;
-  date: string;
-  count: number;
-};
-
-type GridResponse = {
-  generated_at: string;
-  days: Day[];
-  slots: AvailabilitySlot[];
-  venue_slots?: SlotDetail[];
-};
-
-type SlotDetail = {
-  venue_id: string;
-  date: string;
-  time: string;
-  count: number;
-  booking_url: string;
-};
-
-type SlotDetailsResponse = {
-  generated_at: string;
-  date: string;
-  time: string;
-  venues: SlotDetail[];
+const scanStyles = {
+  success: { color: "#99FF99", label: "Scan successful" },
+  failed: { color: "#FF3333", label: "Scan failed or incomplete" },
 };
 
 type HoverCell = { ti: number; di: number } | null;
@@ -646,6 +623,7 @@ export default function App() {
   const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
   const readVenueIds = useEffectEvent(() => matchingVenueIds);
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
+  const [scanStatuses, setScanStatuses] = useState<Record<string, ScanStatus>>({});
 
   const refreshSelectRef = useRef<HTMLSelectElement>(null);
   const hasFetchedInitiallyRef = useRef(false);
@@ -655,6 +633,7 @@ export default function App() {
     gridRequestRef.current?.abort();
     const nextScrapeableSelected = SCRAPEABLE_VENUE_IDS.filter((id) => venueIds.includes(id));
     setError(null);
+    setScanStatuses({});
     if (nextScrapeableSelected.length === 0) {
       setAppliedVenueIds([]);
       setData(null);
@@ -666,15 +645,21 @@ export default function App() {
     try {
       const res = await fetch(
         `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=8`,
-        { cache: "no-store", signal: request.signal }
+        { cache: "no-store", signal: request.signal, headers: { Accept: AVAILABILITY_STREAM } }
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const grid = (await res.json()) as GridResponse;
+      const grid = await readAvailability(res, ({ venue_id, status }) => {
+        if (request.signal.aborted) return;
+        setScanStatuses((previous) => ({ ...previous, [venue_id]: status }));
+      });
       if (request.signal.aborted) return;
+      setScanStatuses(grid.venue_scan_status ?? {});
       setAppliedVenueIds(nextScrapeableSelected);
       setData(grid);
     } catch (e) {
       if (request.signal.aborted) return;
+      // Keep completed scans if the connection failed partway through the request.
+      const failed = Object.fromEntries(nextScrapeableSelected.map((id) => [id, "failed" as const]));
+      setScanStatuses((completed) => ({ ...failed, ...completed }));
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
@@ -1212,6 +1197,7 @@ export default function App() {
       )}
 
       <div
+        className="matching-venues"
         style={{
           marginTop: uiStyle.selectedVenuesMarginTop,
           marginLeft: uiStyle.selectedVenuesMarginLeft,
@@ -1220,7 +1206,18 @@ export default function App() {
         }}
       >
         <b>Matching venues ({filteredCourts.length}):</b>{" "}
-        {filteredCourts.length ? filteredCourts.map((court) => court.label).join(", ") : "None"}
+        {filteredCourts.length ? filteredCourts.map((court, index) => {
+          const scan = scanStyles[scanStatuses[court.id]];
+          const label = scan?.label ?? "No scan result yet";
+          return (
+            <Fragment key={court.id}>
+              {index > 0 && ", "}
+              <span style={{ color: scan?.color }} title={label} aria-description={label}>
+                {court.label}
+              </span>
+            </Fragment>
+          );
+        }) : "None"}
       </div>
     </div>
   );
