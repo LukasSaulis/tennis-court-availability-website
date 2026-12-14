@@ -672,6 +672,7 @@ export default function App() {
       // Keep completed scans if the connection failed partway through the request.
       const failed = Object.fromEntries(nextScrapeableSelected.map((id) => [id, "failed" as const]));
       setScanStatuses((completed) => ({ ...failed, ...completed }));
+      setData(null);
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
@@ -690,6 +691,10 @@ export default function App() {
     if (!data?.generated_at) return "—";
     return formatUpdatedLocal(data.generated_at);
   }, [data?.generated_at]);
+
+  // Failed scans can still return partial or cached slots.
+  const showTable = data && data.days.length > 0 && data.slots.length > 0 &&
+    matchingVenueIds.some((id) => data.venue_scan_status?.[id] === "success");
 
   const courtById = useMemo(() => {
     return new Map(COURTS.map((court) => [court.id, court]));
@@ -963,7 +968,7 @@ export default function App() {
         </div>
       )}
 
-      {data && (() => {
+      {showTable && (() => {
         const slotMap = new Map<string, number>();
         for (const s of data.slots) slotMap.set(`${s.time}|${s.date}`, s.count);
 
