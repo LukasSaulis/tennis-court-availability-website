@@ -68,6 +68,19 @@ test("venue edits preserve the deadline and include last-second changes", (t) =>
   assert.deepEqual(refresh.mock.calls[0].arguments, [["latest", "also-selected"]]);
 });
 
+test("automatic refresh reads the current mode and venues together", (t) => {
+  const { readVenueIds, refresh } = setup(t);
+  let settings = { venueIds: ["original"], mode: "working" };
+  readVenueIds.mock.mockImplementation(() => settings);
+  t.mock.timers.tick(30 * MINUTE - 1);
+  settings = { venueIds: ["updated"], mode: "vacation" };
+  t.mock.timers.tick(1);
+  assert.deepEqual(refresh.mock.calls[0].arguments, [settings]);
+  settings = { ...settings, mode: "working" };
+  t.mock.timers.tick(30 * MINUTE);
+  assert.deepEqual(refresh.mock.calls[1].arguments, [settings]);
+});
+
 test("clearing venues drops the old list and later selections still refresh", (t) => {
   const { readVenueIds, refresh } = setup(t);
   readVenueIds.mock.mockImplementation(() => []);

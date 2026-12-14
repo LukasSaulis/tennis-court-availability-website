@@ -4,15 +4,72 @@ import { AVAILABILITY_STREAM } from "../src/availability.ts";
 import { readAvailability } from "../src/react-app/readAvailability.ts";
 import worker from "../src/worker/index.ts";
 
-function scan(venues, days = 1, accept = "application/json") {
-  const url = `https://test.local/api/availability?venues=${venues}&days=${days}`;
+function scan(venues, days = 1, accept = "application/json", mode) {
+  const url = new URL(`https://test.local/api/availability?venues=${venues}&days=${days}`);
+  if (mode) url.searchParams.set("mode", mode);
   return worker.fetch(new Request(url, { headers: { Accept: accept } }));
 }
 
-function courtPage(status) {
-  return new Response(`<tr><th class="time">9am</th>
-    <td><span class="button ${status}">Court 1<span class="price"></span></span></td></tr>`);
+function courtPage(status, times = ["6pm"]) {
+  return new Response(times.map((time) => `<tr><th class="time">${time}</th>
+    <td><span class="button ${status}">Court 1<span class="price"></span></span></td></tr>`).join(""));
 }
+
+test("Working defaults to 18:00 on London weekdays and keeps the entire weekend", async (t) => {
+  // Thursday in UTC, Friday in London.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-07-02T23:30:00Z") });
+  t.mock.method(globalThis, "fetch", async () => courtPage("available", ["9am", "5:59pm", "6pm", "8pm"]));
+  const grid = await readAvailability(await scan("st_johns_park", 4, AVAILABILITY_STREAM), () => {});
+  const dates = ["2026-07-03", "2026-07-04", "2026-07-05", "2026-07-06"];
+  assert.deepEqual(grid.days.map((day) => day.date), dates);
+  for (const [index, date] of dates.entries()) {
+    const times = index === 1 || index === 2 ? ["09:00", "17:59", "18:00", "20:00"] : ["18:00", "20:00"];
+    for (const rows of [grid.slots, grid.venue_slots]) {
+      assert.deepEqual(rows.filter((row) => row.date === date).map((row) => row.time), times);
+    }
+  }
+});
+
+test("a morning-only weekday still scans successfully and remains cached for Vacation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-07-06T07:00:00Z") });
+  const upstream = t.mock.method(globalThis, "fetch", async () => new Response("09:00 - 10:00\n1 space available"));
+  const venue = "islington_tennis_centre_indoors";
+  const working = await (await scan(venue, 1, "application/json", "working")).json();
+  assert.equal(working.venue_scan_status[venue], "success");
+  assert.deepEqual(working.slots, []);
+  assert.deepEqual(working.venue_slots, []);
+  const vacation = await (await scan(venue, 1, "application/json", "vacation")).json();
+  assert.equal(vacation.venue_slots[0].time, "09:00");
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
+test("ClubSpark starts stay aligned to their booking intervals across the cutoff", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T10:00:00Z") });
+  const Sessions = [
+    { Category: 0, StartTime: 17 * 60 + 30, EndTime: 19 * 60, Interval: 30 },
+    { Category: 0, StartTime: 17 * 60 + 45, EndTime: 19 * 60 + 45, Interval: 60 },
+  ];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ Resources: [{ Name: "Court 1", Days: [{ Sessions }] }] }));
+  const working = await (await scan("west_ham_park")).json();
+  assert.deepEqual(working.slots.map((slot) => slot.time), ["18:00", "18:30", "18:45"]);
+  const vacation = await (await scan("west_ham_park", 1, "application/json", "vacation")).json();
+  assert.deepEqual(vacation.slots.map((slot) => slot.time), ["17:30", "17:45", "18:00", "18:30", "18:45"]);
+});
+
+test("weekday slot details before 18:00 skip upstream requests only in Working mode", async (t) => {
+  const upstream = t.mock.method(globalThis, "fetch", async () => courtPage("available", ["5:59pm", "6pm"]));
+  async function details(date, time, mode) {
+    const request = new Request(`https://test.local/api/slot-details?venues=st_johns_park&date=${date}&time=${time}&mode=${mode}`);
+    const result = await (await worker.fetch(request)).json();
+    return result.venues.length;
+  }
+  assert.equal(await details("2026-12-14", "17:59", "working"), 0);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal(await details("2026-12-14", "18:00", "working"), 1);
+  assert.equal(await details("2026-12-14", "17:59", "vacation"), 1);
+  assert.equal(await details("2026-12-13", "17:59", "working"), 1);
+  assert.equal(upstream.mock.callCount(), 3);
+});
 
 test("reports each venue before the grid and distinguishes booked from failed", { timeout: 3000 }, async (t) => {
   t.mock.method(console, "warn", () => {});
@@ -77,9 +134,10 @@ test("stale cached availability is preserved but the failed rescan is reported",
   t.mock.method(console, "warn", () => {});
   const now = Date.now();
   const clock = t.mock.method(Date, "now", () => now);
-  const upstream = t.mock.method(globalThis, "fetch", async () => new Response("09:00 - 10:00\n1 space available"));
+  const upstream = t.mock.method(globalThis, "fetch", async () => new Response("18:00 - 19:00\n1 space available"));
   const first = await (await scan("britannia_leisure_centre")).json();
   assert.equal(first.venue_scan_status.britannia_leisure_centre, "success");
+  assert.equal(first.venue_slots.length, 1);
   clock.mock.mockImplementation(() => now + 180_000);
   upstream.mock.mockImplementation(async () => new Response("Missing schedule"));
   const second = await (await scan("britannia_leisure_centre")).json();

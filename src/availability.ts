@@ -1,5 +1,15 @@
 export const AVAILABILITY_STREAM = "application/x-ndjson";
 
+export type Mode = "working" | "vacation";
+export const DEFAULT_MODE: Mode = "working";
+
+// The ISO date is already the London booking date. Keep its weekday independent
+// of the machine's time zone and of British Summer Time.
+export function earliestSlotTime(dateISO: string, mode: Mode): string {
+  const weekday = new Date(dateISO + "T00:00:00Z").getUTCDay();
+  return mode === "working" && weekday >= 1 && weekday <= 5 ? "18:00" : "00:00";
+}
+
 export type Day = { date: string; label: string };
 
 export type AvailabilitySlot = {

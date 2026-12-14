@@ -1,9 +1,9 @@
 const MAX_OFFSET_MS = 60_000;
 
-export function startAutoRefresh(
+export function startAutoRefresh<Settings>(
   select: HTMLSelectElement,
-  readVenueIds: () => string[],
-  refresh: (venueIds: string[]) => void
+  readSettings: () => Settings,
+  refresh: (settings: Settings) => void
 ) {
   let intervalMs = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -13,7 +13,7 @@ export function startAutoRefresh(
     refreshTimer = setTimeout(() => {
       if (syncInterval()) return;
       scheduleNext();
-      refresh(readVenueIds());
+      refresh(readSettings());
     }, intervalMs + offsetMs);
   }
 

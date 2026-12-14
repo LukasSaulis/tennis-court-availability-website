@@ -1,5 +1,14 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { AVAILABILITY_STREAM, type GridResponse, type ScanStatus, type SlotDetail, type SlotDetailsResponse } from "../availability";
+import {
+  AVAILABILITY_STREAM,
+  DEFAULT_MODE,
+  earliestSlotTime,
+  type GridResponse,
+  type Mode,
+  type ScanStatus,
+  type SlotDetail,
+  type SlotDetailsResponse,
+} from "../availability";
 import { startAutoRefresh } from "./autoRefresh";
 import { readAvailability } from "./readAvailability";
 import "./App.css";
@@ -51,6 +60,22 @@ const uiStyle = {
   controlOutline: "none",
 };
 
+const selectStyle = {
+  width: 130,
+  height: uiStyle.controlHeight,
+  padding: uiStyle.controlPadding,
+  borderRadius: uiStyle.controlBorderRadius,
+  border: uiStyle.controlBorder,
+  background: uiStyle.controlBackground,
+  color: "inherit",
+  outline: uiStyle.controlOutline,
+  fontFamily: uiStyle.textFontFamily,
+  fontSize: uiStyle.textFontSize,
+  fontWeight: uiStyle.textFontWeight,
+  cursor: "pointer",
+  boxSizing: "border-box" as const,
+};
+
 const tableStyle = {
   wrapperMarginTop: 20,
   wrapperBorderRadius: 14,
@@ -82,6 +107,7 @@ const scanStyles = {
 
 type HoverCell = { ti: number; di: number } | null;
 type ActiveSlotDialog = { date: string; time: string; title: string } | null;
+type ScanSettings = { venueIds: string[]; mode: Mode };
 
 type IndoorsOption = "Yes" | "No";
 type FloodlightsOption = "Yes" | "No";
@@ -586,6 +612,7 @@ export default function App() {
 
   // All follows the filters. Keep manual choices when filters temporarily hide them.
   const [manualVenueIds, setManualVenueIds] = useState<string[] | null>(null);
+  const [mode, setMode] = useState<Mode>(DEFAULT_MODE);
 
   const courtsMatchingNonVenueFilters = useMemo(() => {
     return COURTS.filter((court) => {
@@ -633,7 +660,7 @@ export default function App() {
   }, [courtsMatchingNonVenueFilters, manualVenueIds]);
 
   const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
-  const readVenueIds = useEffectEvent(() => matchingVenueIds);
+  const readSettings = useEffectEvent(() => ({ venueIds: matchingVenueIds, mode }));
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
   const [scanStatuses, setScanStatuses] = useState<Record<string, ScanStatus>>({});
 
@@ -641,7 +668,7 @@ export default function App() {
   const hasFetchedInitiallyRef = useRef(false);
   const gridRequestRef = useRef<AbortController | null>(null);
 
-  const fetchGrid = useCallback(async (venueIds: string[]) => {
+  const fetchGrid = useCallback(async ({ venueIds, mode }: ScanSettings) => {
     gridRequestRef.current?.abort();
     const nextScrapeableSelected = SCRAPEABLE_VENUE_IDS.filter((id) => venueIds.includes(id));
     setError(null);
@@ -656,7 +683,7 @@ export default function App() {
     gridRequestRef.current = request;
     try {
       const res = await fetch(
-        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=8`,
+        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=8&mode=${mode}`,
         { cache: "no-store", signal: request.signal, headers: { Accept: AVAILABILITY_STREAM } }
       );
       const grid = await readAvailability(res, ({ venue_id, status }) => {
@@ -680,11 +707,11 @@ export default function App() {
   useEffect(() => {
     if (!hasFetchedInitiallyRef.current) {
       hasFetchedInitiallyRef.current = true;
-      void fetchGrid(readVenueIds());
+      void fetchGrid(readSettings());
     }
 
     const select = refreshSelectRef.current;
-    if (select) return startAutoRefresh(select, readVenueIds, fetchGrid);
+    if (select) return startAutoRefresh(select, readSettings, fetchGrid);
   }, [fetchGrid]);
 
   const updated = useMemo(() => {
@@ -692,8 +719,16 @@ export default function App() {
     return formatUpdatedLocal(data.generated_at);
   }, [data?.generated_at]);
 
+  // A Vacation grid may still be on screen when switching back to Working.
+  const visibleSlots = useMemo(() => {
+    if (!data) return [];
+    if (mode === "vacation") return data.slots;
+    const starts = new Map(data.days.map(({ date }) => [date, earliestSlotTime(date, mode)]));
+    return data.slots.filter((slot) => slot.time >= starts.get(slot.date)!);
+  }, [data, mode]);
+
   // Failed scans can still return partial or cached slots.
-  const showTable = data && data.days.length > 0 && data.slots.length > 0 &&
+  const showTable = data && data.days.length > 0 && visibleSlots.length > 0 &&
     matchingVenueIds.some((id) => data.venue_scan_status?.[id] === "success");
 
   const courtById = useMemo(() => {
@@ -745,7 +780,7 @@ export default function App() {
 
       try {
         const res = await fetch(
-          `/api/slot-details?venues=${appliedVenueIds.join(",")}&date=${date}&time=${time}`,
+          `/api/slot-details?venues=${appliedVenueIds.join(",")}&date=${date}&time=${time}&mode=${mode}`,
           { cache: "no-store" }
         );
 
@@ -768,7 +803,7 @@ export default function App() {
         setSlotDetailsLoading(false);
       }
     },
-    [appliedVenueIds, courtById]
+    [appliedVenueIds, courtById, mode]
   );
 
   useEffect(() => {
@@ -890,26 +925,25 @@ export default function App() {
             width={330}
           />
 
+          <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <b>Mode:</b>
+            <select
+              value={mode}
+              onChange={(event) => setMode(event.target.value as Mode)}
+              title="Working limits weekday starts to 6pm or later. Vacation includes all times on the next refresh."
+              style={selectStyle}
+            >
+              <option value="working">Working</option>
+              <option value="vacation">Vacation</option>
+            </select>
+          </label>
+
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <b>Auto-refresh:</b>
             <select
               ref={refreshSelectRef}
               defaultValue={1_800_000}
-              style={{
-                width: 130,
-                height: uiStyle.controlHeight,
-                padding: uiStyle.controlPadding,
-                borderRadius: uiStyle.controlBorderRadius,
-                border: uiStyle.controlBorder,
-                background: uiStyle.controlBackground,
-                color: "inherit",
-                outline: uiStyle.controlOutline,
-                fontFamily: uiStyle.textFontFamily,
-                fontSize: uiStyle.textFontSize,
-                fontWeight: uiStyle.textFontWeight,
-                cursor: "pointer",
-                boxSizing: "border-box",
-              }}
+              style={selectStyle}
             >
               {REFRESH_OPTIONS.map((o) => (
                 <option key={o.ms} value={o.ms} style={{ background: "#0b1220" }}>
@@ -921,7 +955,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => void fetchGrid(matchingVenueIds)}
+            onClick={() => void fetchGrid({ venueIds: matchingVenueIds, mode })}
             style={{
               height: uiStyle.controlHeight,
               padding: uiStyle.controlPadding,
@@ -970,7 +1004,7 @@ export default function App() {
 
       {showTable && (() => {
         const slotMap = new Map<string, number>();
-        for (const s of data.slots) slotMap.set(`${s.time}|${s.date}`, s.count);
+        for (const s of visibleSlots) slotMap.set(`${s.time}|${s.date}`, s.count);
 
         const stJohnsSlotSet = new Set<string>();
         for (const s of data.venue_slots ?? []) {
@@ -979,7 +1013,7 @@ export default function App() {
           }
         }
 
-        const times = [...new Set(data.slots.map((s) => s.time))].sort((a, b) => a.localeCompare(b));
+        const times = [...new Set(visibleSlots.map((s) => s.time))].sort((a, b) => a.localeCompare(b));
 
         return (
           <div
@@ -1048,7 +1082,8 @@ export default function App() {
 
                     {data.days.map((d, di) => {
                       const slotKey = `${t}|${d.date}`;
-                      const count = slotMap.get(slotKey) ?? 0;
+                      const count = slotMap.get(slotKey);
+                      if (count === undefined) return <td key={slotKey} />;
                       const hasStJohns = stJohnsSlotSet.has(slotKey);
                       const isHovered = hover?.ti === ti && hover?.di === di;
                       const displayCount = count > 9 ? "10+" : count;
