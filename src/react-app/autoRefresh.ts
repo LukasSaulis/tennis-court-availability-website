@@ -1,4 +1,3 @@
-const CHECK_INTERVAL_MS = 5_000;
 const MAX_OFFSET_MS = 60_000;
 
 export function startAutoRefresh(
@@ -7,22 +6,18 @@ export function startAutoRefresh(
   refresh: (venueIds: string[]) => void
 ) {
   let intervalMs = 0;
-  let venueIds: string[] = [];
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
   function scheduleNext() {
     const offsetMs = Math.round((Math.random() * 2 - 1) * MAX_OFFSET_MS);
     refreshTimer = setTimeout(() => {
-      // Include edits made since the last check, even just before the deadline.
-      const intervalChanged = syncSettings();
-      if (intervalChanged) return;
+      if (syncInterval()) return;
       scheduleNext();
-      refresh(venueIds);
+      refresh(readVenueIds());
     }, intervalMs + offsetMs);
   }
 
-  function syncSettings() {
-    venueIds = readVenueIds();
+  function syncInterval() {
     const selectedMs = Number(select.value);
     if (selectedMs === intervalMs) return false;
 
@@ -32,13 +27,11 @@ export function startAutoRefresh(
     return true;
   }
 
-  syncSettings();
-  select.addEventListener("change", syncSettings);
-  const checkTimer = setInterval(syncSettings, CHECK_INTERVAL_MS);
+  syncInterval();
+  select.addEventListener("change", syncInterval);
 
   return () => {
-    select.removeEventListener("change", syncSettings);
-    clearInterval(checkTimer);
+    select.removeEventListener("change", syncInterval);
     clearTimeout(refreshTimer);
   };
 }

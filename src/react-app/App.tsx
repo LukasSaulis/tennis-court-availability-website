@@ -197,6 +197,7 @@ function MultiSelectDropdown({
   options,
   selectedValues,
   setSelectedValues,
+  onSelectAll = () => setSelectedValues(options.map((option) => option.value)),
   searchable = false,
   width = 140,
   showClear = false,
@@ -205,6 +206,7 @@ function MultiSelectDropdown({
   options: Option[];
   selectedValues: string[];
   setSelectedValues: (values: string[]) => void;
+  onSelectAll?: () => void;
   searchable?: boolean;
   width?: number;
   showClear?: boolean;
@@ -338,7 +340,7 @@ function MultiSelectDropdown({
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 type="button"
-                onClick={() => setSelectedValues(options.map((o) => o.value))}
+                onClick={onSelectAll}
                 style={{
                   height: uiStyle.controlHeight,
                   padding: "0 10px",
@@ -575,61 +577,6 @@ const defaultSelectedTowerHamlets = towerHamletsOptions.map((o) => o.value);
 
 const SCRAPEABLE_VENUE_IDS = COURTS.map((court) => court.id);
 
-function getDefaultMatchingVenueIds() {
-  return COURTS.filter((court) => {
-    const indoorsValue: IndoorsOption = court.indoors ? "Yes" : "No";
-    const indoorsMatches =
-      defaultSelectedIndoors.length === 0 || defaultSelectedIndoors.includes(indoorsValue);
-
-    const floodlightsValue: FloodlightsOption = court.floodlights ? "Yes" : "No";
-    const floodlightsMatches =
-      defaultSelectedFloodlights.length === 0 || defaultSelectedFloodlights.includes(floodlightsValue);
-
-    const travelDistanceMatches =
-      defaultSelectedTravelDistances.length === 0 ||
-      defaultSelectedTravelDistances.length === travelDistanceOptions.length ||
-      defaultSelectedTravelDistances.some((bucket) =>
-        matchesTravelDistance(bucket as TravelDistanceBucket, court.travelDistance)
-      );
-
-    const travelDifficultyMatches =
-      defaultSelectedTravelDifficulties.length === 0 ||
-      defaultSelectedTravelDifficulties.includes(court.travelDifficulty);
-
-    const travelPriceMatches =
-      defaultSelectedTravelPrices.length === 0 ||
-      defaultSelectedTravelPrices.length === travelPriceOptions.length ||
-      defaultSelectedTravelPrices.some((bucket) =>
-        matchesTravelPrice(bucket as TravelPriceBucket, court.travelPrice)
-      );
-
-    const freeMatches =
-      defaultSelectedFree.length === 0 || defaultSelectedFree.includes(court.free ? "Yes" : "No");
-
-    const courtQualityMatches =
-      defaultSelectedCourtQualities.length === 0 ||
-      defaultSelectedCourtQualities.includes(court.courtQuality);
-
-    const towerHamletsValue: TowerHamletsOption = court.towerHamlets ? "Yes" : "No";
-    const towerHamletsMatches =
-      defaultSelectedTowerHamlets.length === 0 ||
-      defaultSelectedTowerHamlets.includes(towerHamletsValue);
-
-    return (
-      indoorsMatches &&
-      floodlightsMatches &&
-      travelDistanceMatches &&
-      travelDifficultyMatches &&
-      travelPriceMatches &&
-      freeMatches &&
-      courtQualityMatches &&
-      towerHamletsMatches
-    );
-  }).map((court) => court.id);
-}
-
-const INITIAL_SELECTED_VENUE_IDS = getDefaultMatchingVenueIds();
-
 export default function App() {
   const [data, setData] = useState<GridResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -648,8 +595,57 @@ export default function App() {
   const [selectedFree, setSelectedFree] = useState<string[]>(defaultSelectedFree);
   const [selectedCourtQualities, setSelectedCourtQualities] = useState<string[]>(defaultSelectedCourtQualities);
   const [selectedTowerHamlets, setSelectedTowerHamlets] = useState<string[]>(defaultSelectedTowerHamlets);
-  const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>(INITIAL_SELECTED_VENUE_IDS);
-  const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(INITIAL_SELECTED_VENUE_IDS);
+
+  // All follows the filters. Clear and individually checked venues stay explicit.
+  const [manualVenueIds, setManualVenueIds] = useState<string[] | null>(null);
+
+  const courtsMatchingNonVenueFilters = useMemo(() => {
+    return COURTS.filter((court) => {
+      const indoorsValue: IndoorsOption = court.indoors ? "Yes" : "No";
+      const indoorsMatches = selectedIndoors.length === 0 || selectedIndoors.includes(indoorsValue);
+
+      const floodlightsValue: FloodlightsOption = court.floodlights ? "Yes" : "No";
+      const floodlightsMatches = selectedFloodlights.length === 0 || selectedFloodlights.includes(floodlightsValue);
+
+      const travelDistanceMatches =
+        selectedTravelDistances.length === 0 ||
+        selectedTravelDistances.length === travelDistanceOptions.length ||
+        selectedTravelDistances.some((bucket) => matchesTravelDistance(bucket as TravelDistanceBucket, court.travelDistance));
+
+      const travelDifficultyMatches = selectedTravelDifficulties.length === 0 || selectedTravelDifficulties.includes(court.travelDifficulty);
+
+      const travelPriceMatches =
+        selectedTravelPrices.length === 0 ||
+        selectedTravelPrices.length === travelPriceOptions.length ||
+        selectedTravelPrices.some((bucket) => matchesTravelPrice(bucket as TravelPriceBucket, court.travelPrice));
+
+      const freeValue: FreeOption = court.free ? "Yes" : "No";
+      const freeMatches = selectedFree.length === 0 || selectedFree.includes(freeValue);
+
+      const courtQualityMatches = selectedCourtQualities.length === 0 || selectedCourtQualities.includes(court.courtQuality);
+
+      const towerHamletsValue: TowerHamletsOption = court.towerHamlets ? "Yes" : "No";
+      const towerHamletsMatches = selectedTowerHamlets.length === 0 || selectedTowerHamlets.includes(towerHamletsValue);
+
+      return indoorsMatches && floodlightsMatches && travelDistanceMatches && travelDifficultyMatches && travelPriceMatches && freeMatches && courtQualityMatches && towerHamletsMatches;
+    }).sort((a, b) => a.label.localeCompare(b.label));
+  }, [selectedIndoors, selectedFloodlights, selectedTravelDistances, selectedTravelDifficulties, selectedTravelPrices, selectedFree, selectedCourtQualities, selectedTowerHamlets]);
+
+  const venueOptions = useMemo<Option[]>(() => {
+    return courtsMatchingNonVenueFilters.map((court) => ({
+      value: court.id,
+      label: court.label,
+    }));
+  }, [courtsMatchingNonVenueFilters]);
+
+  const filteredCourts = useMemo(() => {
+    if (manualVenueIds === null) return courtsMatchingNonVenueFilters;
+    return courtsMatchingNonVenueFilters.filter((court) => manualVenueIds.includes(court.id));
+  }, [courtsMatchingNonVenueFilters, manualVenueIds]);
+
+  const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
+  const readVenueIds = useEffectEvent(() => matchingVenueIds);
+  const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
 
   const refreshSelectRef = useRef<HTMLSelectElement>(null);
   const hasFetchedInitiallyRef = useRef(false);
@@ -684,12 +680,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (hasFetchedInitiallyRef.current) {
-      return;
+    if (!hasFetchedInitiallyRef.current) {
+      hasFetchedInitiallyRef.current = true;
+      void fetchGrid(readVenueIds());
     }
 
-    hasFetchedInitiallyRef.current = true;
-    void fetchGrid(INITIAL_SELECTED_VENUE_IDS);
+    const select = refreshSelectRef.current;
+    if (select) return startAutoRefresh(select, readVenueIds, fetchGrid);
   }, [fetchGrid]);
 
   const updated = useMemo(() => {
@@ -723,78 +720,6 @@ export default function App() {
       );
     }
   }, [data, appliedVenueIds, courtById]);
-
-  const courtsMatchingNonVenueFilters = useMemo(() => {
-    return COURTS.filter((court) => {
-
-      const indoorsValue: IndoorsOption = court.indoors ? "Yes" : "No";
-      const indoorsMatches = selectedIndoors.length === 0 || selectedIndoors.includes(indoorsValue);
-
-      const floodlightsValue: FloodlightsOption = court.floodlights ? "Yes" : "No";
-      const floodlightsMatches = selectedFloodlights.length === 0 || selectedFloodlights.includes(floodlightsValue);
-      
-      const travelDistanceMatches =
-        selectedTravelDistances.length === 0 ||
-        selectedTravelDistances.length === travelDistanceOptions.length ||
-        selectedTravelDistances.some((bucket) => matchesTravelDistance(bucket as TravelDistanceBucket, court.travelDistance));
-      
-      const travelDifficultyMatches = selectedTravelDifficulties.length === 0 || selectedTravelDifficulties.includes(court.travelDifficulty);
-      
-      const travelPriceMatches =
-        selectedTravelPrices.length === 0 ||
-        selectedTravelPrices.length === travelPriceOptions.length ||
-        selectedTravelPrices.some((bucket) => matchesTravelPrice(bucket as TravelPriceBucket, court.travelPrice));
-      
-      const freeValue: FreeOption = court.free ? "Yes" : "No";
-      const freeMatches = selectedFree.length === 0 || selectedFree.includes(freeValue);
-      
-      const courtQualityMatches = selectedCourtQualities.length === 0 || selectedCourtQualities.includes(court.courtQuality);
-      
-      const towerHamletsValue: TowerHamletsOption = court.towerHamlets ? "Yes" : "No";
-      const towerHamletsMatches = selectedTowerHamlets.length === 0 || selectedTowerHamlets.includes(towerHamletsValue);
-      
-      return indoorsMatches && floodlightsMatches && travelDistanceMatches && travelDifficultyMatches && travelPriceMatches && freeMatches && courtQualityMatches && towerHamletsMatches;
-    }).sort((a, b) => a.label.localeCompare(b.label));
-  }, [selectedIndoors, selectedFloodlights, selectedTravelDistances, selectedTravelDifficulties, selectedTravelPrices, selectedFree, selectedCourtQualities, selectedTowerHamlets]);
-
-  const venueOptions = useMemo<Option[]>(() => {
-    return courtsMatchingNonVenueFilters.map((court) => ({
-      value: court.id,
-      label: court.label,
-    }));
-  }, [courtsMatchingNonVenueFilters]);
-
-  useEffect(() => {
-    const allIds = venueOptions.map((o) => o.value);
-    const allIdsSet = new Set(allIds);
-
-    setSelectedVenueIds((prev) => {
-      const prevFiltered = prev.filter((id) => allIdsSet.has(id));
-
-      if (prevFiltered.length > 0) {
-        return prevFiltered;
-      }
-
-      if (allIds.length === 0) {
-        return [];
-      }
-
-      return allIds;
-    });
-  }, [venueOptions]);
-
-  const filteredCourts = useMemo(() => {
-    if (selectedVenueIds.length === 0) return [];
-    return courtsMatchingNonVenueFilters.filter((court) => selectedVenueIds.includes(court.id));
-  }, [courtsMatchingNonVenueFilters, selectedVenueIds]);
-
-  const matchingVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
-  const readVenueIds = useEffectEvent(() => matchingVenueIds);
-
-  useEffect(() => {
-    const select = refreshSelectRef.current;
-    if (select) return startAutoRefresh(select, readVenueIds, fetchGrid);
-  }, [fetchGrid]);
 
   const openSlotDialog = useCallback(
     async (date: string, time: string, count: number) => {
@@ -954,8 +879,9 @@ export default function App() {
           <MultiSelectDropdown
             title="Venues"
             options={venueOptions}
-            selectedValues={selectedVenueIds}
-            setSelectedValues={setSelectedVenueIds}
+            selectedValues={matchingVenueIds}
+            setSelectedValues={setManualVenueIds}
+            onSelectAll={() => setManualVenueIds(null)}
             searchable
             showClear
             width={460}

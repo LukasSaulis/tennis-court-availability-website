@@ -15,7 +15,7 @@ function setup(t, random = () => 0.5) {
   return { select, readVenueIds, refresh, stop };
 }
 
-test("unchanged checks preserve the deadline and each refresh gets a new offset", (t) => {
+test("each refresh gets a new offset within one minute of the selected interval", (t) => {
   let sample = 0;
   const { refresh } = setup(t, () => sample);
   sample = 1 - Number.EPSILON;
@@ -42,20 +42,17 @@ test("changing the dropdown immediately replaces the previous timer", (t) => {
   assert.equal(refresh.mock.callCount(), 1);
 });
 
-test("interval and matching venues are checked together every five seconds", (t) => {
+test("venue selections are read only when the refresh is due, without polling", (t) => {
   const { select, readVenueIds, refresh } = setup(t);
-  assert.equal(readVenueIds.mock.callCount(), 1);
-  t.mock.timers.tick(5_000);
-  assert.equal(readVenueIds.mock.callCount(), 2);
+  t.mock.timers.tick(MINUTE);
   select.value = String(15 * MINUTE);
+  select.dispatchEvent(new Event("change"));
   readVenueIds.mock.mockImplementation(() => ["new"]);
-  t.mock.timers.tick(4_999);
-  assert.equal(readVenueIds.mock.callCount(), 2);
-  t.mock.timers.tick(1);
-  assert.equal(readVenueIds.mock.callCount(), 3);
   t.mock.timers.tick(15 * MINUTE - 1);
+  assert.equal(readVenueIds.mock.callCount(), 0);
   assert.equal(refresh.mock.callCount(), 0);
   t.mock.timers.tick(1);
+  assert.equal(readVenueIds.mock.callCount(), 1);
   assert.equal(refresh.mock.callCount(), 1);
   assert.deepEqual(refresh.mock.calls[0].arguments, [["new"]]);
 });
@@ -81,7 +78,15 @@ test("clearing venues drops the old list and later selections still refresh", (t
   assert.deepEqual(refresh.mock.calls[1].arguments, [["reselected"]]);
 });
 
-test("a stale deadline cannot trigger a refresh between checks", (t) => {
+test("a change event for the same interval preserves the deadline", (t) => {
+  const { select, refresh } = setup(t);
+  t.mock.timers.tick(30 * MINUTE - 1);
+  select.dispatchEvent(new Event("change"));
+  t.mock.timers.tick(1);
+  assert.equal(refresh.mock.callCount(), 1);
+});
+
+test("a silent interval change is caught before the old deadline triggers a request", (t) => {
   const { select, refresh } = setup(t, () => 0.51);
   t.mock.timers.tick(30 * MINUTE + 1_199);
   select.value = String(60 * MINUTE);
@@ -91,13 +96,12 @@ test("a stale deadline cannot trigger a refresh between checks", (t) => {
   assert.equal(refresh.mock.callCount(), 1);
 });
 
-test("cleanup cancels the refresh, selection checks and change listener", (t) => {
+test("cleanup cancels the refresh and removes the change listener", (t) => {
   const { select, readVenueIds, refresh, stop } = setup(t);
   stop();
   select.value = String(15 * MINUTE);
   select.dispatchEvent(new Event("change"));
-  t.mock.timers.tick(5_000);
   t.mock.timers.tick(60 * MINUTE);
-  assert.equal(readVenueIds.mock.callCount(), 1);
+  assert.equal(readVenueIds.mock.callCount(), 0);
   assert.equal(refresh.mock.callCount(), 0);
 });
