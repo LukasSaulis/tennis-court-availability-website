@@ -178,6 +178,7 @@ function MultiSelectDropdown({
   searchable = false,
   width = 140,
   showOnlyButton = false,
+  listMultipleSelections = false,
 }: {
   title: string;
   options: Option[];
@@ -187,6 +188,7 @@ function MultiSelectDropdown({
   searchable?: boolean;
   width?: number;
   showOnlyButton?: boolean;
+  listMultipleSelections?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -215,11 +217,12 @@ function MultiSelectDropdown({
   const summary = useMemo(() => {
     if (options.length === 0) return "No matching venues";
     if (selectedValues.length === options.length) return "All";
+    if (selectedValues.length > 1 && !listMultipleSelections) return "Multiple";
     const selectedLabels = options.filter((o) => selectedValues.includes(o.value)).map((o) => o.label);
 
     if (selectedLabels.length <= 2) return selectedLabels.join(", ");
     return `${selectedLabels[0]}, ${selectedLabels[1]} + ${selectedLabels.length - 2} more`;
-  }, [options, selectedValues]);
+  }, [options, selectedValues, listMultipleSelections]);
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
@@ -878,6 +881,7 @@ export default function App() {
             onSelectAll={() => setManualVenueIds(null)}
             searchable
             showOnlyButton
+            listMultipleSelections
             width={330}
           />
 
