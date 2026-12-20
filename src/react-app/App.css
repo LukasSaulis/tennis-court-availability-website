@@ -1,8 +1,22 @@
 #root {
-	max-width: 1280px;
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+	max-width: 1400px;
 	margin: 0 auto;
-	padding: 2rem;
+	padding: 0 clamp(12px, 3vw, 40px) 2rem;
 	text-align: center;
+}
+
+@media (max-width: 600px) {
+	.controls > div { gap: 10px !important; }
+	.controls > div > div,
+	.controls > div > label { flex: 1 1 100%; }
+	.controls > div > div > div:first-child,
+	.controls > div > label { justify-content: space-between; }
+	.controls > div > div > div:first-child > [aria-disabled] {
+		max-width: 55vw;
+	}
 }
 
 .logo {

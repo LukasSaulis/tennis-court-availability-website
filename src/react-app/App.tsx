@@ -1,10 +1,9 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   AVAILABILITY_STREAM,
+  BOOKING_DAYS,
   DEFAULT_MODE,
   TEST_SCAN,
-  includesStartTime,
-  slotWindow,
   type GridResponse,
   type Mode,
   type ScanMode,
@@ -14,6 +13,9 @@ import {
 } from "../availability";
 import { startAutoRefresh } from "./autoRefresh";
 import { readAvailability } from "./readAvailability";
+import { londonTime } from "../london";
+import { AvailabilityTable } from "./AvailabilityTable";
+import { validateGrid } from "./grid";
 import "./App.css";
 
 const MANUAL_REFRESH_COOLDOWN_MS = 60_000;
@@ -30,13 +32,12 @@ const uiStyle = {
   pageMargin: 0,
 
   controlsMarginTop: 20,
-  controlsMarginLeft: 10,
+  controlsMarginLeft: 0,
   controlsGap: 20,
   controlsRowGap: 14,
   controlsFontSize: 14,
 
   textFontFamily: "system-ui, Arial",
-  textColor: "rgba(255,255,255,0.92)",
   textFontSize: 14,
   textFontWeight: 500,
 
@@ -44,12 +45,7 @@ const uiStyle = {
   labelFontWeight: 700,
 
   selectedVenuesMarginTop: 15,
-  selectedVenuesMarginLeft: 10,
-
-  loadingMarginTop: 20,
-  errorMarginTop: 12,
-  errorPadding: 12,
-  errorBorderRadius: 12,
+  selectedVenuesMarginLeft: 0,
 
   dropdownTop: 46,
   dropdownPadding: 10,
@@ -71,7 +67,7 @@ const controlStyle = {
   borderRadius: uiStyle.controlBorderRadius,
   border: uiStyle.controlBorder,
   background: uiStyle.controlBackground,
-  color: "inherit",
+  color: "#f1f5ff",
   outline: uiStyle.controlOutline,
   fontFamily: uiStyle.textFontFamily,
   fontSize: uiStyle.textFontSize,
@@ -80,36 +76,11 @@ const controlStyle = {
   boxSizing: "border-box" as const,
 };
 
-const tableStyle = {
-  wrapperMarginTop: 20,
-  wrapperBorderRadius: 14,
-  wrapperWidth: "fit-content" as const,
-  wrapperMaxWidth: "100%",
-  wrapperBackground: "rgba(15, 23, 43, 0.9)",
-  wrapperBorder: "1px solid rgba(255,255,255,0.10)",
-
-  columnWidth: 140,
-  headerPadding: "9px 9px",
-  cellPadding: "9px 9px",
-  timeCellPadding: "9px 9px",
-
-  fontSize: 14,
-  fontWeight: 500,
-  numberFontSize: 14,
-  numberFontWeight: 500,
-
-  headerBackground: "rgba(15, 23, 43, 0.9)",
-  timeColumnBackground: "rgba(15, 23, 43, 0.9)",
-  borderBottom: "1px solid rgba(255,255,255,0.06)",
-  headerBorderBottom: "1px solid rgba(255,255,255,0.10)",
-};
-
 const scanStyles = {
   success: { color: "#99FF99", label: "Scan successful" },
   failed: { color: "#FF3333", label: "Scan failed or incomplete" },
 };
 
-type HoverCell = { ti: number; di: number } | null;
 type ActiveSlotDialog = { date: string; time: string; title: string } | null;
 type ScanSettings = { venueIds: string[]; mode: ScanMode };
 
@@ -145,16 +116,10 @@ type Option = {
   label: string;
 };
 
-function pad2(n: number) {
-  return String(n).padStart(2, "0");
-}
-
-function formatUpdatedLocal(ts: string) {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(
-    d.getMinutes()
-  )}:${pad2(d.getSeconds())}`;
+function formatUpdatedLondon(ts: string) {
+  const instant = Date.parse(ts);
+  const { date, time } = londonTime(instant);
+  return `${date} ${time}:${String(new Date(instant).getUTCSeconds()).padStart(2, "0")}`;
 }
 
 function formatSlotDialogTitle(dateISO: string, time: string) {
@@ -163,30 +128,6 @@ function formatSlotDialogTitle(dateISO: string, time: string) {
   const day = String(d.getDate()).padStart(2, "0");
   const month = d.toLocaleDateString("en-GB", { month: "short" });
   return `${day} ${month} @ ${time}`;
-}
-
-function cellStyle(count: number, isHovered: boolean, hasStJohns: boolean) {
-  const bgZero = "rgba(47, 35, 51, 1)";
-  const bgZeroHovered = "rgba(65, 28, 32, 1)";
-  const bgAvail = "rgba(16, 48, 56, 1)";
-  const bgAvailHovered = "rgba(14, 59, 59, 1)";
-  const bgAvailStJohns = "rgba(86, 52, 12, 1)";
-  const bgAvailStJohnsHovered = "rgba(100, 61, 15, 1)";
-
-  return {
-    background: isHovered
-      ? count > 0
-        ? hasStJohns
-          ? bgAvailStJohnsHovered
-          : bgAvailHovered
-        : bgZeroHovered
-      : count > 0
-        ? hasStJohns
-          ? bgAvailStJohns
-          : bgAvail
-        : bgZero,
-    transition: "background 120ms ease",
-  } as const;
 }
 
 function matchesTravelDistance(bucket: TravelDistanceBucket, mins: number) {
@@ -300,7 +241,7 @@ function MultiSelectDropdown({
   }, [options, selectedValues, listMultipleSelections]);
 
   return (
-    <div ref={ref} style={{ position: "relative" }}>
+    <div ref={ref} style={{ position: "relative", maxWidth: "100%" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <b>{title}:</b>
         <div
@@ -313,7 +254,7 @@ function MultiSelectDropdown({
             borderRadius: uiStyle.controlBorderRadius,
             border: uiStyle.controlBorder,
             background: uiStyle.controlBackground,
-            color: "inherit",
+            color: "#f1f5ff",
             outline: uiStyle.controlOutline,
             fontFamily: uiStyle.textFontFamily,
             fontSize: uiStyle.textFontSize,
@@ -350,6 +291,8 @@ function MultiSelectDropdown({
             left: 0,
             zIndex: 30,
             width: Math.max(width, 260),
+            maxWidth: "calc(100vw - 32px)",
+            color: "#f1f5ff",
             background: "rgba(15, 25, 45, 0.98)",
             border: "1px solid rgba(255,255,255,0.18)",
             borderRadius: 12,
@@ -640,11 +583,12 @@ const defaultSelectedTowerHamlets = towerHamletsOptions.map((o) => o.value);
 
 const SCRAPEABLE_VENUE_IDS = COURTS.map((court) => court.id);
 const TEST_COURTS = COURTS.filter((court) => court.id === TEST_SCAN.venueId);
+const TEST_IDS = [TEST_SCAN.venueId];
 
 export default function App() {
   const [data, setData] = useState<GridResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [hover, setHover] = useState<HoverCell>(null);
+  const [loading, setLoading] = useState(true);
   const [activeSlotDialog, setActiveSlotDialog] = useState<ActiveSlotDialog>(null);
   const [slotDetails, setSlotDetails] = useState<SlotDetail[]>([]);
   const [slotDetailsError, setSlotDetailsError] = useState<string | null>(null);
@@ -714,7 +658,7 @@ export default function App() {
   // Keep the user's regular selection editable while Test overrides the scan.
   const selectedVenueIds = useMemo(() => filteredCourts.map((court) => court.id), [filteredCourts]);
   const matchingCourts = test ? TEST_COURTS : filteredCourts;
-  const matchingVenueIds = test ? [TEST_SCAN.venueId] : selectedVenueIds;
+  const matchingVenueIds = test ? TEST_IDS : selectedVenueIds;
   const settings: ScanSettings = { venueIds: matchingVenueIds, mode: scanMode };
   const readSettings = useEffectEvent(() => settings);
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
@@ -727,6 +671,7 @@ export default function App() {
   function changeTest(enabled: boolean) {
     gridRequestRef.current?.abort();
     setTest(enabled);
+    setLoading(false);
     setAppliedVenueIds([]);
     setData(null);
     setError(null);
@@ -740,27 +685,28 @@ export default function App() {
     const nextScrapeableSelected = SCRAPEABLE_VENUE_IDS.filter((id) => venueIds.includes(id));
     setError(null);
     setScanStatuses({});
+    setLoading(nextScrapeableSelected.length > 0);
+    setAppliedVenueIds(nextScrapeableSelected);
+    setData(null);
+    slotDetailsCache.current.clear();
     if (nextScrapeableSelected.length === 0) {
-      setAppliedVenueIds([]);
-      setData(null);
       return;
     }
 
     const request = new AbortController();
     gridRequestRef.current = request;
-    setAppliedVenueIds((previous) => previous.length === 0 ? nextScrapeableSelected : previous);
     try {
       const res = await fetch(
-        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=${mode === "test" ? 1 : 8}&${scanParams(mode)}`,
+        `/api/availability?venues=${nextScrapeableSelected.join(",")}&days=${mode === "test" ? 1 : BOOKING_DAYS}&${scanParams(mode)}`,
         { cache: "no-store", signal: request.signal, headers: { Accept: AVAILABILITY_STREAM } }
       );
-      const grid = await readAvailability(res, ({ venue_id, status }) => {
+      const response = await readAvailability(res, ({ venue_id, status }) => {
         if (request.signal.aborted) return;
         setScanStatuses((previous) => ({ ...previous, [venue_id]: status }));
       });
       if (request.signal.aborted) return;
-      setScanStatuses(grid.venue_scan_status ?? {});
-      setAppliedVenueIds(nextScrapeableSelected);
+      const grid = validateGrid(response, nextScrapeableSelected);
+      setScanStatuses(grid.venue_scan_status);
       setData(grid);
     } catch (e) {
       if (request.signal.aborted) return;
@@ -769,6 +715,8 @@ export default function App() {
       setScanStatuses((completed) => ({ ...failed, ...completed }));
       setData(null);
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (!request.signal.aborted) setLoading(false);
     }
   }, []);
 
@@ -784,23 +732,11 @@ export default function App() {
 
   const updated = useMemo(() => {
     if (!data?.generated_at) return "—";
-    return formatUpdatedLocal(data.generated_at);
+    return formatUpdatedLondon(data.generated_at);
   }, [data?.generated_at]);
 
-  // A Vacation grid may still be on screen when switching back to Working.
-  const visibleSlots = useMemo(() => {
-    if (!data) return [];
-    if (scanMode === "vacation") return data.slots;
-    const windows = new Map(data.days.map(({ date }) => [date, slotWindow(date, scanMode)]));
-    return data.slots.filter(({ date, time }) => {
-      const window = windows.get(date);
-      return window && includesStartTime(window, time);
-    });
-  }, [data, scanMode]);
-
-  // Failed scans can still return partial or cached slots.
-  const showTable = data && data.days.length > 0 && visibleSlots.length > 0 &&
-    matchingVenueIds.some((id) => data.venue_scan_status?.[id] === "success");
+  const sameVenues = matchingVenueIds.length === appliedVenueIds.length &&
+    matchingVenueIds.every(id => appliedVenueIds.includes(id));
 
   const courtById = useMemo(() => {
     return new Map(COURTS.map((court) => [court.id, court]));
@@ -901,10 +837,10 @@ export default function App() {
         maxWidth: uiStyle.pageMaxWidth,
         margin: uiStyle.pageMargin,
         fontFamily: uiStyle.textFontFamily,
-        color: uiStyle.textColor,
       }}
     >
       <div
+        className="controls"
         style={{
           marginTop: uiStyle.controlsMarginTop,
           marginLeft: uiStyle.controlsMarginLeft,
@@ -1048,154 +984,14 @@ export default function App() {
         </div>
       </div>
 
-      {error && (
-        <div
-          style={{
-            marginTop: uiStyle.errorMarginTop,
-            padding: uiStyle.errorPadding,
-            borderRadius: uiStyle.errorBorderRadius,
-            border: "1px solid rgba(255,0,0,0.6)",
-          }}
-        >
-          <b style={{ color: "red" }}>Error: {error}</b>
-        </div>
-      )}
-
-      {!data && !error && (
-        <div style={{ marginTop: uiStyle.loadingMarginTop }}>
-          {appliedVenueIds.length > 0
-            ? "Loading…"
-            : matchingVenueIds.length > 0 ? "Waiting for refresh…" : "No venues match these filters."}
-        </div>
-      )}
-
-      {showTable && (() => {
-        const slotMap = new Map<string, number>();
-        for (const s of visibleSlots) slotMap.set(`${s.time}|${s.date}`, s.count);
-
-        const stJohnsSlotSet = new Set<string>();
-        for (const s of data.venue_slots ?? []) {
-          if (s.venue_id === "st_johns_park" && s.count > 0) {
-            stJohnsSlotSet.add(`${s.time}|${s.date}`);
-          }
-        }
-
-        const times = [...new Set(visibleSlots.map((s) => s.time))].sort((a, b) => a.localeCompare(b));
-
-        return (
-          <div
-            style={{
-              marginTop: tableStyle.wrapperMarginTop,
-              borderRadius: tableStyle.wrapperBorderRadius,
-              overflow: "hidden",
-              border: tableStyle.wrapperBorder,
-              background: tableStyle.wrapperBackground,
-              width: tableStyle.wrapperWidth,
-              maxWidth: tableStyle.wrapperMaxWidth,
-            }}
-          >
-            <table style={{ borderCollapse: "collapse", tableLayout: "fixed" }}>
-              <thead>
-                <tr style={{ background: tableStyle.headerBackground }}>
-                  <th
-                    style={{
-                      padding: tableStyle.headerPadding,
-                      textAlign: "center",
-                      fontSize: tableStyle.fontSize,
-                      fontWeight: tableStyle.fontWeight,
-                      borderBottom: tableStyle.headerBorderBottom,
-                      width: tableStyle.columnWidth,
-                    }}
-                  >
-                    Time
-                  </th>
-
-                  {data.days.map((d) => (
-                    <th
-                      key={d.date}
-                      style={{
-                        padding: tableStyle.headerPadding,
-                        textAlign: "center",
-                        fontSize: tableStyle.fontSize,
-                        fontWeight: tableStyle.fontWeight,
-                        borderBottom: tableStyle.headerBorderBottom,
-                        whiteSpace: "nowrap",
-                        width: tableStyle.columnWidth,
-                      }}
-                    >
-                      {d.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-
-              <tbody>
-                {times.map((t, ti) => (
-                  <tr key={t}>
-                    <td
-                      style={{
-                        padding: tableStyle.timeCellPadding,
-                        borderBottom: tableStyle.borderBottom,
-                        background: tableStyle.timeColumnBackground,
-                        fontVariantNumeric: "tabular-nums",
-                        fontSize: tableStyle.fontSize,
-                        fontWeight: tableStyle.fontWeight,
-                        textAlign: "center",
-                        width: tableStyle.columnWidth,
-                      }}
-                    >
-                      {t}
-                    </td>
-
-                    {data.days.map((d, di) => {
-                      const slotKey = `${t}|${d.date}`;
-                      const count = slotMap.get(slotKey);
-                      if (count === undefined) return <td key={slotKey} />;
-                      const hasStJohns = stJohnsSlotSet.has(slotKey);
-                      const isHovered = hover?.ti === ti && hover?.di === di;
-                      const displayCount = count > 9 ? "10+" : count;
-
-                      return (
-                        <td
-                          key={`${t}_${d.date}`}
-                          onMouseEnter={() => setHover({ ti, di })}
-                          onMouseLeave={() => setHover(null)}
-                          onClick={() => void openSlotDialog(d.date, t, count)}
-                          style={{
-                            ...cellStyle(count, isHovered, hasStJohns),
-                            padding: tableStyle.cellPadding,
-                            borderBottom: tableStyle.borderBottom,
-                            textAlign: "center",
-                            verticalAlign: "middle",
-                            cursor: count > 0 ? "pointer" : "default",
-                            fontSize: tableStyle.fontSize,
-                            fontWeight: tableStyle.fontWeight,
-                            width: tableStyle.columnWidth,
-                          }}
-                        >
-                          {count > 0 ? (
-                            <div
-                              style={{
-                                fontSize: tableStyle.numberFontSize,
-                                fontWeight: tableStyle.numberFontWeight,
-                                color: "rgba(0, 187, 99, 1)",
-                              }}
-                            >
-                              {displayCount}
-                            </div>
-                          ) : (
-                            <div style={{ opacity: 0.3, fontWeight: tableStyle.numberFontWeight }}>–</div>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      })()}
+      <AvailabilityTable
+        mode={scanMode}
+        venueIds={matchingVenueIds}
+        data={sameVenues ? data : null}
+        error={sameVenues ? error : null}
+        loading={sameVenues && loading}
+        openSlot={openSlotDialog}
+      />
 
       {activeSlotDialog && (
         <div
@@ -1220,6 +1016,7 @@ export default function App() {
               borderRadius: 16,
               border: "1px solid rgba(255,255,255,0.12)",
               background: "rgba(20, 31, 52, 0.98)",
+              color: "#f1f5ff",
               boxShadow: "0 24px 80px rgba(0,0,0,0.45)",
             }}
           >

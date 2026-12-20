@@ -1,0 +1,139 @@
+.availability {
+  --line: #e3e7ef;
+  --surface: #fff;
+  --blank: #f7f8fa;
+  --muted: #626c7d;
+  --blue: #1669c9;
+  --gold: #a65a12;
+  --positive: #007455;
+  --open: #e5f8f2;
+  --special: #fff1d8;
+  --sold: #fff0f1;
+  --danger: #ac3b48;
+  --night: #061938;
+  --glow: #ffb16b;
+  --day: #fff;
+  margin: 24px 0 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+@media (prefers-color-scheme: dark) {
+  .availability {
+    --line: #2a394f;
+    --surface: #162135;
+    --blank: #101a2c;
+    --muted: #acbbce;
+    --blue: #7bbdff;
+    --gold: #ffba76;
+    --positive: #63e4ac;
+    --open: #103038;
+    --special: #56340c;
+    --sold: #2f2333;
+    --danger: #ff919b;
+  }
+}
+
+.availability svg { width: 15px; height: 15px; flex: none; }
+.grid-summary, .conditions, .conditions span,
+.solar, .solar span { display: flex; align-items: center; gap: 4px; }
+.grid-summary { flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; }
+.warning, .failed .cell-label, .booked .cell-label { color: var(--danger); }
+
+.grid-scroll {
+  max-height: min(72vh, 860px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.grid-scroll table {
+  width: 100%;
+  min-width: 1250px;
+  border-spacing: 0;
+  table-layout: fixed;
+  text-align: center;
+}
+.grid-scroll th, .grid-scroll td {
+  padding: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.grid-scroll tr > :last-child { border-right: 0; }
+.grid-scroll tbody tr:last-child > * { border-bottom: 0; }
+.grid-scroll th {
+  background: var(--surface);
+  position: sticky;
+  z-index: 1;
+  font-weight: 650;
+}
+.grid-scroll thead th {
+  top: 0;
+  z-index: 2;
+  height: 61px;
+}
+.grid-scroll tr > th:first-child { left: 0; width: 66px; }
+.grid-scroll thead th:first-child { z-index: 3; }
+.solar { justify-content: center; gap: 13px; font-size: 12px; font-weight: 500; color: var(--gold); }
+.solar svg { color: #efa635; }
+.grid-scroll td {
+  height: 98px;
+  background: var(--blank);
+  position: relative;
+  color: var(--muted);
+}
+.conditions {
+  container-type: inline-size;
+  position: absolute;
+  top: 6px;
+  left: 7px;
+  right: 9px;
+  justify-content: space-between;
+  gap: 0;
+  pointer-events: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+.conditions span { gap: 1px; white-space: nowrap; }
+.conditions span:last-child { color: var(--blue); gap: 3px; }
+@container (width < 152px) {
+  .conditions span { font-size: 11px; }
+  .conditions svg { width: 13px; }
+}
+.cell-label { display: inline-block; font-size: 12px; padding-top: 12px; }
+.failed .cell-label span {
+  display: inline-block;
+  width: 14px;
+  line-height: 14px;
+  border: 1px solid;
+  border-radius: 50%;
+  margin-right: 5px;
+  font-weight: 700;
+}
+.grid-scroll td.booked { background: var(--sold); }
+.grid-scroll td.available { background: var(--open); }
+.grid-scroll td.available.favourite { background: var(--special); }
+.grid-scroll .available button {
+  display: block;
+  color: var(--positive);
+  width: 100%;
+  height: 100%;
+  font-size: 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 17px 0 0;
+}
+.grid-scroll .available button:hover { background: #0ca57918; }
+.grid-scroll .available button:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+.available button b { font-size: 21px; margin-right: 5px; vertical-align: baseline; }
+.grid-scroll .favourite button { color: var(--gold); }
+.grid-scroll .loading .cell-label { color: var(--blue); }
+
+@media (max-width: 600px) {
+  .grid-scroll tr > th:first-child { width: 54px; font-size: 12px; }
+  .grid-scroll table { min-width: 1180px; }
+  .conditions { font-size: 11px; left: 4px; right: 5px; }
+  .grid-scroll td { height: 84px; }
+}

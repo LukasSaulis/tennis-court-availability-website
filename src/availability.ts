@@ -1,4 +1,6 @@
 export const AVAILABILITY_STREAM = "application/x-ndjson";
+export const BOOKING_DAYS = 8;
+export const MAX_BOOKING_DAYS = 14;
 
 export type Mode = "working" | "vacation";
 export const DEFAULT_MODE: Mode = "working";
@@ -31,11 +33,13 @@ export type AvailabilitySlot = {
   time: string;
   date: string;
   count: number;
+  status?: "available" | "booked" | "unknown";
 };
 
 export type SlotDetail = AvailabilitySlot & {
   venue_id: string;
   booking_url: string;
+  stale?: boolean;
 };
 
 export type SlotDetailsResponse = {
@@ -53,6 +57,7 @@ export type GridResponse = {
   slots: AvailabilitySlot[];
   venue_slots: SlotDetail[];
   venue_scan_status: Record<string, ScanStatus>;
+  failed_dates?: string[];
 };
 
 export type VenueScan = { type: "venue"; venue_id: string; status: ScanStatus };

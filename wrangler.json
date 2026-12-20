@@ -8,6 +8,11 @@
 		"enabled": true
 	},
 	"upload_source_maps": true,
+	"triggers": { "crons": ["*/30 * * * *"] },
+	"durable_objects": {
+		"bindings": [{ "name": "WEATHER", "class_name": "WeatherCache" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["WeatherCache"] }],
 	"assets": {
 		"directory": "./dist/client",
 		"not_found_handling": "single-page-application"

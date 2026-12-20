@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AVAILABILITY_STREAM } from "../src/availability.ts";
 import { readAvailability } from "../src/react-app/readAvailability.ts";
+import { bookingDays, bookingTimes, sunlightStyle, validateGrid } from "../src/react-app/grid.ts";
 import worker from "../src/worker/index.ts";
 
 function scan(venues, days = 1, accept = "application/json", mode) {
@@ -150,7 +151,71 @@ test("reports each venue before the grid and distinguishes booked from failed", 
   ]);
   assert.deepEqual(grid.venue_scan_status, { wapping_gardens: "success", st_johns_park: "failed" });
   assert.equal(grid.slots[0].count, 0);
+  assert.equal(grid.slots[0].status, "unknown");
+  assert.deepEqual(grid.failed_dates, [grid.days[0].date]);
   assert.deepEqual(grid.venue_slots, []);
+});
+
+test("booked requires complete evidence across courts and venues", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T08:00Z") });
+  t.mock.method(globalThis, "fetch", async (url) => url.includes("islington")
+    ? new Response("17:00 - 18:00\n18:00 - 19:00\nFully booked\n19:00 - 20:00")
+    : courtPage("booked", ["6pm", "7pm"]));
+  const ids = ["wapping_gardens", "islington_tennis_centre_outdoors"];
+  const grid = await (await scan(ids.join(","))).json();
+  assert.deepEqual(grid.slots.map(s => [s.time, s.status]), [["18:00", "booked"], ["19:00", "unknown"]]);
+  assert.deepEqual(validateGrid(grid, ids).slots, grid.slots);
+  // The same one-court response cannot confirm a two-court venue.
+  const incomplete = await (await scan("st_johns_park")).json();
+  assert.deepEqual(incomplete.slots.map(s => s.status), ["unknown", "unknown"]);
+});
+
+test("all modes show eight London dates and 08:00 through 22:00, independently of the scan window", () => {
+  const today = "2026-12-30";
+  const days = bookingDays(today, "working");
+  assert.equal(days.length, 8);
+  assert.equal(days[0].date, today);
+  assert.equal(days.at(-1).date, "2027-01-06");
+  assert.equal(days[0].window.startTime, "18:00");
+  assert.equal(days[3].window.startTime, "00:00");
+  const vacation = bookingDays(today, "vacation");
+  const trial = bookingDays(today, "test");
+  for (const calendar of [trial, vacation]) {
+    assert.deepEqual(calendar.map(d => d.date), days.map(d => d.date));
+  }
+  assert.deepEqual(trial.filter(d => d.window).map(d => d.date), ["2027-01-01"]);
+  assert.equal(trial[2].window.startTime, "10:00");
+  assert.equal(trial[2].window.endTime, "20:00");
+  const hours = Array.from({ length: 15 }, (_, i) => String(8 + i).padStart(2, "0") + ":00");
+  assert.deepEqual(bookingTimes([]), hours);
+  assert.deepEqual(bookingTimes([{ time: "07:59" }, { time: "08:00" }, { time: "22:01" }]), hours);
+});
+
+test("sunlight follows the minute of each transition across rows and in both themes", () => {
+  const band = (time, next) => sunlightStyle(time, next, "08:03", "15:54");
+  assert.match(band("08:00", "09:00").backgroundImage, /var\(--glow\) 5%/);
+  assert.match(band("15:00", "16:00").backgroundImage, /var\(--glow\) 90%/);
+  assert.match(band("15:30", "16:00").backgroundImage, /var\(--glow\) 80%/);
+  assert.match(band("16:00", "17:00").backgroundImage, /var\(--glow\) -10%/);
+  assert.equal(band("12:00", "13:00").color, "var(--night)");
+  assert.equal(band("22:00").color, "var(--day)");
+  assert.equal(sunlightStyle("08:00", "09:00", undefined, "15:54"), undefined);
+});
+
+test("the calendar preserves fractional starts and rejects malformed and unconfirmed slots", () => {
+  const today = "2026-12-30";
+  const days = bookingDays(today, "working");
+  const slot = { date: today, time: "18:30", count: 1, status: "available" };
+  const result = {
+    generated_at: today + "T09:00:00Z", days, venue_scan_status: { st_johns_park: "success" },
+    slots: [null, { ...slot, count: -1 }, { ...slot, time: ["18:00"] }, { ...slot, time: "06:70" },
+      { ...slot, count: 0, status: undefined }, { ...slot, count: 1, status: "booked" }, slot],
+  };
+  const grid = validateGrid(result, ["st_johns_park"]);
+  assert.deepEqual(grid.slots, [slot]);
+  assert.ok(bookingTimes(grid.slots).includes("18:30"));
+  assert.throws(() => validateGrid({ ...result, generated_at: 1 }, []), /Invalid availability/);
+  assert.deepEqual(validateGrid({ ...result, slots: [] }, ["st_johns_park"]).slots, []);
 });
 
 test("one failed date marks a scan incomplete while keeping slots from successful dates", async (t) => {
@@ -167,6 +232,7 @@ test("one failed date marks a scan incomplete while keeping slots from successfu
   assert.equal(grid.venue_scan_status.st_johns_park, "failed");
   assert.equal(grid.venue_slots.length, 1);
   assert.equal(grid.venue_slots[0].date, grid.days[1].date);
+  assert.deepEqual(validateGrid(grid, ["st_johns_park"]).slots, grid.slots);
 });
 
 test("a recovered retry is successful even when the booking window excludes later dates", async (t) => {
@@ -200,7 +266,14 @@ test("stale cached availability is preserved but the failed rescan is reported",
   upstream.mock.mockImplementation(async () => new Response("Missing schedule"));
   const second = await (await scan("britannia_leisure_centre")).json();
   assert.equal(second.venue_scan_status.britannia_leisure_centre, "failed");
-  assert.deepEqual(second.venue_slots, first.venue_slots);
+  assert.deepEqual(second.venue_slots, first.venue_slots.map(detail => ({ ...detail, stale: true })));
+  assert.equal(second.slots[0].status, "unknown");
+  assert.equal(second.slots[0].count, 0);
+  assert.deepEqual(validateGrid(second, ["britannia_leisure_centre"]).venue_slots, []);
+  const details = await worker.fetch(new Request(
+    `https://test.local/api/slot-details?test=no&venues=britannia_leisure_centre&date=${first.days[0].date}&time=18:00`
+  ));
+  assert.deepEqual((await details.json()).venues, []);
 });
 
 test("split status messages survive an interrupted stream", async () => {

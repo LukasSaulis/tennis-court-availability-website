@@ -11,3 +11,13 @@ This is a website that helps you find and book available tennis courts across 98
 - **React + Vite** — frontend UI
 - **Hono** — API routing
 - **Cloudflare Workers** — serverless backend that scrapes and aggregates ClubSpark availability
+
+## Calendar and weather
+
+The calendar always shows today through seven days ahead, from 08:00 to 22:00 inclusive in London. The time column follows today's sunrise and sunset. Weather remains visible outside the selected court scan window. Test mode scans Barley Lane two days ahead from 10:00 to 20:00. Working mode scans weekdays from 18:00 and the full weekend. A venue must explicitly confirm that all its courts are booked for a slot to count as booked. A missing time, a restricted session or a failed scan leaves availability unknown unless another venue has an opening.
+
+The Worker fetches 14 days of [Open-Meteo forecasts](https://open-meteo.com/en/docs) in batches and stores a shared snapshot in the `WeatherCache` Durable Object. `wrangler.json` includes the SQLite migration, binding and Cron Trigger for minutes 00 and 30. Deploy the Worker with this configuration to enable background refreshes. Locally, `npm run dev` and `npm run preview` invoke the scheduled handler on startup and every half hour.
+
+The first scheduled event or cache read initializes an empty production cache. After that, only scheduled events call Open-Meteo. The browser reads `/api/weather` at startup and checks for new snapshots a minute after each scheduled refresh. Filters and court refreshes use the snapshot already in memory. A failed update retains timestamped readings. Missing values appear as dashes.
+
+Coordinates in `src/locations.ts` represent court clusters or venue centres from [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Venues at the same site share a forecast. Multiple locations show the lowest and highest readings across matching sites. With no matching venues, the range covers all London sites. Each slot uses the apparent temperature for its hour and the probability of rain over that hour. Timestamps are converted from Unix time to `Europe/London` to account for daylight saving.

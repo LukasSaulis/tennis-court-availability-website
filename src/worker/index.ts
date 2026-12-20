@@ -1,5 +1,7 @@
 import {
   AVAILABILITY_STREAM,
+  BOOKING_DAYS,
+  MAX_BOOKING_DAYS,
   DEFAULT_MODE,
   TEST_SCAN,
   includesStartTime,
@@ -15,6 +17,8 @@ import {
   type SlotWindow,
   type VenueScan,
 } from "../availability.ts";
+import { addDaysToISO, calendarDays, getTodayISOInLondon, londonTime } from "../london.ts";
+export { WeatherCache } from "./weather.ts";
 
 type VenueDayScan = {
   venue: string;
@@ -26,7 +30,7 @@ type VenueDayScan = {
 type Slot = {
   time: string;
   court: string;
-  status: "booked" | "available";
+  status: "booked" | "available" | "unknown";
   price: number | null;
 };
 
@@ -41,7 +45,6 @@ type VenueConfig = {
 
 const SCRAPE_CONCURRENCY = 1;
 const SCRAPE_RETRIES = 2;
-const LONDON_TIME_ZONE = "Europe/London";
 const BETTER_RENDER_PROXY_PREFIX = "https://r.jina.ai/http://";
 const BETTER_SLOTS_CACHE_TTL_MS = 2 * 60 * 1000;
 const BETTER_FETCH_RETRIES = 3;
@@ -164,9 +167,22 @@ function requestedVenues(url: URL, mode: ScanMode): VenueConfig[] {
     .filter((venue): venue is VenueConfig => Boolean(venue));
 }
 
+function weatherCache(env: Env) {
+  return env.WEATHER.get(env.WEATHER.idFromName("london"));
+}
+
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async scheduled(_event: ScheduledController, env: Env) {
+    const response = await weatherCache(env).fetch("https://weather/refresh", { method: "POST" });
+    if (!response.ok) throw new Error(`Weather refresh failed: ${response.status}`);
+  },
+
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/api/weather") {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      return weatherCache(env).fetch("https://weather/snapshot", { headers: request.headers });
+    }
     const test = url.searchParams.get("test")?.toLowerCase() !== "no";
     const mode: ScanMode = test ? "test"
       : url.searchParams.get("mode")?.toLowerCase() === "vacation" ? "vacation" : DEFAULT_MODE;
@@ -243,6 +259,7 @@ export default {
             );
 
         const venues: SlotDetail[] = scrapeResults
+          .filter((result) => !result.failed)
           .map((result) => {
             const count = result.slots.filter((slot) => slot.time === time && slot.status === "available").length;
             return {
@@ -286,13 +303,9 @@ export default {
         }
 
         const todayISO = getTodayISOInLondon();
-        const days = test ? 1 : clampInt(url.searchParams.get("days"), 1, 14, 8);
+        const days = test ? 1 : clampInt(url.searchParams.get("days"), 1, MAX_BOOKING_DAYS, BOOKING_DAYS);
         const offset = test ? TEST_SCAN.daysAhead : 0;
-        const dayList: Day[] = [];
-        for (let i = 0; i < days; i++) {
-          const dateISO = addDaysToISO(todayISO, offset + i);
-          dayList.push({ date: dateISO, label: formatDayLabelFromISO(dateISO) });
-        }
+        const dayList = calendarDays(todayISO, days, offset);
 
         if (request.headers.get("Accept")?.includes(AVAILABILITY_STREAM)) {
           return streamAvailability(validVenues, dayList, mode);
@@ -338,46 +351,37 @@ async function scanAvailability(
   });
   const scrapeResults = results.flat();
 
-  // Collect all times seen and venue counts (venues with ≥1 available court) per (time, date)
-  const allTimesSet = new Set<string>();
-  const countMap = new Map<string, number>();
-  for (const result of scrapeResults) {
-    for (const [time, timeSlots] of groupSlotsByTime(result.slots).entries()) {
-      allTimesSet.add(time);
-      const available = timeSlots.filter((s) => s.status === "available").length;
-      if (available > 0) {
-        const key = `${time}|${result.date}`;
-        countMap.set(key, (countMap.get(key) ?? 0) + 1);
-      }
-    }
-  }
-
-  // Weekend mornings can add time rows that are outside the weekday window.
-  const slots: AvailabilitySlot[] = [];
-  const sortedTimes = [...allTimesSet].sort(compareHHMM);
-  for (const time of sortedTimes) {
-    for (const day of scanDays) {
-      if (!includesStartTime(day.window, time)) continue;
-      slots.push({ time, date: day.date, count: countMap.get(`${time}|${day.date}`) ?? 0 });
-    }
-  }
-
-  // Build per-venue slot details so the frontend can pre-populate its cache
+  // A zero at one venue cannot establish that all the others are booked.
+  const byTime = new Map<string, AvailabilitySlot & { booked: number }>();
   const venueSlots: SlotDetail[] = [];
+  const failedDates = new Set<string>();
   for (const result of scrapeResults) {
-    for (const [time, timeSlots] of groupSlotsByTime(result.slots).entries()) {
-      const count = timeSlots.filter((s) => s.status === "available").length;
+    if (result.failed) failedDates.add(result.date);
+    const venue = VENUES[result.venue];
+    for (const [time, rows] of groupSlotsByTime(result.slots)) {
+      const key = result.date + "|" + time;
+      const cell = byTime.get(key) ?? { date: result.date, time, count: 0, booked: 0 };
+      byTime.set(key, cell);
+      const count = rows.filter(s => s.status === "available").length;
       if (count > 0) {
+        if (!result.failed) cell.count++;
         venueSlots.push({
-          venue_id: result.venue,
-          date: result.date,
-          time,
-          count,
-          booking_url: buildVenueUrl(VENUES[result.venue], result.date),
+          venue_id: result.venue, date: result.date, time, count,
+          booking_url: buildVenueUrl(venue, result.date),
+          ...(result.failed ? { stale: true } : {}),
         });
+      } else if (!result.failed && rows.every(s => s.status === "booked") &&
+          (detectScraperType(venue) === "better_bookings" ||
+           new Set(rows.map(s => s.court)).size >= venue.courtNum)) {
+        cell.booked++;
       }
     }
   }
+  const slots: AvailabilitySlot[] = Array.from(byTime.values(), ({ booked, ...slot }) => ({
+    ...slot,
+    status: slot.count > 0 ? "available" : booked === venues.length ? "booked" : "unknown",
+  }));
+  slots.sort((a, b) => compareHHMM(a.time, b.time) || a.date.localeCompare(b.date));
 
   return {
     generated_at: new Date().toISOString(),
@@ -385,6 +389,7 @@ async function scanAvailability(
     slots,
     venue_slots: venueSlots,
     venue_scan_status: statuses,
+    failed_dates: [...failedDates],
   };
 }
 
@@ -512,10 +517,7 @@ function parseBetterMarkdownSlots(markdown: string): Slot[] {
     // Only match standalone time rows (not times embedded in URLs like /slot/07:00-08:00/...)
     const timeMatch = line.match(/^\**\s*(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})\s*\**$/);
     if (timeMatch) {
-      // If we encounter a new time while another is still pending, keep the old one as unavailable.
-      if (pendingTime !== null) {
-        pushFromSpaces(pendingTime, 0);
-      }
+      // A time without a following capacity line is unconfirmed.
       pendingTime = timeMatch[1];
       continue;
     }
@@ -537,11 +539,6 @@ function parseBetterMarkdownSlots(markdown: string): Slot[] {
       pendingTime = null;
       continue;
     }
-  }
-
-  // Keep trailing unmatched time rows visible as unavailable.
-  if (pendingTime !== null) {
-    pushFromSpaces(pendingTime, 0);
   }
 
   return slots.sort((a, b) => {
@@ -687,7 +684,7 @@ function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, da
   const todayISO = getTodayISOInLondon();
   const earliestMinute = Math.max(
     timeToMinutes(window.startTime),
-    dateISO === todayISO ? getCurrentMinutesInLondon() + 1 : 0
+    dateISO === todayISO ? timeToMinutes(londonTime(Date.now()).time) + 1 : 0
   );
 
   const latestMinute = timeToMinutes(window.endTime);
@@ -702,6 +699,7 @@ function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, da
 
     matchedCourt = true;
     for (const day of resource.Days) {
+      if (day.Date && day.Date.slice(0, 10) !== dateISO) continue;
       for (const session of day.Sessions) {
         // ClubSpark still returns some guest-greyed sessions as Category 0,
         // so also respect role restrictions and zero-capacity sessions.
@@ -710,7 +708,9 @@ function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, da
         if (Array.isArray(session.Restrictions) && session.Restrictions.length > 0) continue;
 
         const interval = session.Interval;
-        if (!interval || interval <= 0) continue;
+        if (!Number.isInteger(interval) || interval <= 0 ||
+            !Number.isInteger(session.StartTime) || session.StartTime < 0 ||
+            !Number.isInteger(session.EndTime) || session.EndTime > 1440) continue;
 
         // Jump to the first eligible start without changing the venue's interval alignment.
         const skip = Math.max(0, Math.ceil((earliestMinute - session.StartTime) / interval));
@@ -931,7 +931,7 @@ function parseSlotsFromHTML(html: string, courtPrefix: string): Slot[] {
       if (buttonClass === "available") {
         const priceMatch = priceHTML.match(/(?:&pound;|£)(\d+(?:\.\d{1,2})?)/i);
         slots.push({ time, court, status: "available", price: priceMatch ? Number(priceMatch[1]) : null });
-      } else {
+      } else if (buttonClass === "booked") {
         slots.push({ time, court, status: "booked", price: null });
       }
     }
@@ -1048,66 +1048,12 @@ function to24Hour(input: string): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-function formatDateISO(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function getTodayISOInLondon(): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: LONDON_TIME_ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-
-  const year = parts.find((p) => p.type === "year")?.value;
-  const month = parts.find((p) => p.type === "month")?.value;
-  const day = parts.find((p) => p.type === "day")?.value;
-
-  if (!year || !month || !day) {
-    return formatDateISO(new Date());
-  }
-
-  return `${year}-${month}-${day}`;
-}
-
-function getCurrentMinutesInLondon(): number {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: LONDON_TIME_ZONE,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date());
-
-  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? "0");
-  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
-
-  return hour * 60 + minute;
-}
-
-function addDaysToISO(dateISO: string, days: number): string {
-  const [year, month, day] = dateISO.split("-").map(Number);
-  const d = new Date(Date.UTC(year, month - 1, day + days));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
-}
-
 function daysBetweenISO(startISO: string, endISO: string): number {
   const [startYear, startMonth, startDay] = startISO.split("-").map(Number);
   const [endYear, endMonth, endDay] = endISO.split("-").map(Number);
   const start = Date.UTC(startYear, startMonth - 1, startDay);
   const end = Date.UTC(endYear, endMonth - 1, endDay);
   return Math.round((end - start) / 86400000);
-}
-
-function formatDayLabelFromISO(dateISO: string): string {
-  const [year, month, day] = dateISO.split("-").map(Number);
-  const d = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
-  const weekday = d.toLocaleDateString("en-GB", { weekday: "short", timeZone: LONDON_TIME_ZONE });
-  const dd = String(day).padStart(2, "0");
-  return `${weekday} ${dd}`;
 }
 
 function compareHHMM(a: string, b: string): number {
@@ -1150,7 +1096,7 @@ function parseGladstoneMarkdownSlots(markdown: string): Slot[] {
     slots.push({
       time: currentTime,
       court: currentCourt,
-      status: currentCardUnavailable ? "booked" : "available",
+      status: currentCardUnavailable ? "unknown" : "available",
       price: null,
     });
 
