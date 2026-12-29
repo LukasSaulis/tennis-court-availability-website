@@ -1,24 +1,20 @@
 import { londonTime } from "../london.ts";
 import { locations, VENUE_COORDINATES } from "../locations.ts";
-import { FORECAST_DAYS, WEATHER_INTERVAL, type Forecast, type WeatherSnapshot } from "../weather.ts";
+import {
+  FORECAST_DAYS, HOURLY_FIELDS, METRICS, WEATHER_INTERVAL, type Forecast, type Metric, type WeatherSnapshot,
+} from "../weather.ts";
+import { weatherValue } from "./weatherValues.ts";
 
 function validTime(ms: number) {
   return Number.isSafeInteger(ms) && ms > 0 && Number.isFinite(new Date(ms).valueOf());
 }
 
-function range(values: number[], unit: string) {
-  if (!values.length) return "—";
-  const low = Math.round(Math.min(...values));
-  const high = Math.round(Math.max(...values));
-  return (low === high ? low : low + "–" + high) + unit;
-}
-
 // Build the time index once for each distinct forecast start. Repeated autumn
 // clock hours have no unique match for a wall-clock booking and stay unknown.
-function indexHours(forecast: Forecast) {
+function indexHours(start: number) {
   const index = new Map<string, number>();
-  for (let i = 0; i < forecast.temperature.length; i++) {
-    const { date, time } = londonTime((forecast.start + i * 3600) * 1000);
+  for (let i = 0; i < FORECAST_DAYS * 24; i++) {
+    const { date, time } = londonTime((start + i * 3600) * 1000);
     const key = date + time.slice(0, 2);
     index.set(key, index.has(key) ? -1 : i);
   }
@@ -48,9 +44,8 @@ export function forecastView(snapshot: WeatherSnapshot | null, venueIds: string[
     const f = snapshot?.forecasts[key];
     if (!f || !Number.isSafeInteger(f.start) || f.start % 3600 || !validTime(f.updatedAt) ||
         !validTime(f.start * 1000) || !validTime((f.start + FORECAST_DAYS * 86400) * 1000) ||
-        !Array.isArray(f.temperature) || !Array.isArray(f.rain) ||
-        f.temperature.length > FORECAST_DAYS * 24 || f.rain.length > FORECAST_DAYS * 24) continue;
-    if (!indexes.has(f.start)) indexes.set(f.start, indexHours(f));
+        !METRICS.some(metric => Array.isArray(f[metric]))) continue;
+    if (!indexes.has(f.start)) indexes.set(f.start, indexHours(f.start));
     sites.push({ forecast: f, index: indexes.get(f.start)! });
     // Shared daylight across the chosen courts.
     if (Array.isArray(f.sunrise)) collect(f.sunrise, dawn, true);
@@ -60,7 +55,8 @@ export function forecastView(snapshot: WeatherSnapshot | null, venueIds: string[
   return {
     count: sites.length,
     updatedAt: sites.length ? Math.max(...sites.map(s => s.forecast.updatedAt)) : null,
-    partial: sites.length !== keys.size || sites.some(s => s.forecast.partial),
+    partial: sites.length !== keys.size || sites.some(({ forecast }) =>
+      forecast.partial || METRICS.some(metric => !Array.isArray(forecast[metric]))),
     stale(now: number) {
       return sites.some(({ forecast }) => forecast.cached || forecast.updatedAt < snapshot!.attemptedAt ||
         now - forecast.updatedAt > WEATHER_INTERVAL + 5 * 60_000);
@@ -69,18 +65,18 @@ export function forecastView(snapshot: WeatherSnapshot | null, venueIds: string[
       return { sunrise: dawn.get(date), sunset: dusk.get(date) };
     },
     hour(date: string, time: string) {
-      const temperatures: number[] = [];
-      const rain: number[] = [];
+      const values: Record<Metric, unknown[]> = { temperature: [], rain: [], precipitation: [], wind: [] };
       for (const { forecast, index } of sites) {
         const i = index.get(date + time.slice(0, 2));
         if (i === undefined || i < 0) continue;
-        const t = forecast.temperature[i];
-        // Open-Meteo's probability at 11:00 covers the preceding hour, 10:00–11:00.
-        const p = forecast.rain[i + 1];
-        if (typeof t === "number" && t >= -100 && t <= 100) temperatures.push(t);
-        if (typeof p === "number" && p >= 0 && p <= 100) rain.push(p);
+        // At 10:00 pick instantaneous temperature/wind at 10:00 and the
+        // probability and accumulation covering 10:00–11:00, stamped 11:00.
+        for (const metric of METRICS) {
+          const readings = forecast[metric];
+          if (Array.isArray(readings)) values[metric].push(readings[i + HOURLY_FIELDS[metric].offset]);
+        }
       }
-      return { temperature: range(temperatures, "°C"), rain: range(rain, "%") };
+      return METRICS.map(metric => weatherValue(metric, values[metric]));
     },
   };
 }

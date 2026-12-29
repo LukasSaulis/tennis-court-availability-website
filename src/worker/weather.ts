@@ -1,6 +1,9 @@
 import { locations } from "../locations.ts";
 import { LONDON_TIME_ZONE } from "../london.ts";
-import { FORECAST_DAYS, WEATHER_INTERVAL, type Forecast, type WeatherSnapshot } from "../weather.ts";
+import {
+  FORECAST_DAYS, HOURLY_FIELDS, METRICS, WEATHER_INTERVAL, validReading,
+  type Forecast, type WeatherSnapshot,
+} from "../weather.ts";
 
 const BATCH_SIZE = 24;
 const TIMEOUT_MS = 15_000;
@@ -29,32 +32,38 @@ function parseLocation(raw: unknown, key: string, now: number, previous?: Foreca
   if (typeof start !== "number" || !Number.isInteger(start) || start % 3600 ||
       start * 1000 > now + 3600_000 || now - start * 1000 > 26 * 3600_000) return;
   const units = record(raw.hourly_units) ? raw.hourly_units : {};
-  const temperatures = units.apparent_temperature && units.apparent_temperature !== "°C"
-    ? [] : array(raw.hourly.apparent_temperature);
-  const probabilities = units.precipitation_probability && units.precipitation_probability !== "%"
-    ? [] : array(raw.hourly.precipitation_probability);
   const daily = record(raw.daily) ? raw.daily : {};
   const sun = (values: unknown) => array(values).filter((v): v is number =>
     typeof v === "number" && v >= start && v < start + HOURS * 3600
   ).slice(0, FORECAST_DAYS);
   const forecast: Forecast = {
-    start, temperature: [], rain: [], sunrise: sun(daily.sunrise), sunset: sun(daily.sunset),
+    start, temperature: [], rain: [], precipitation: [], wind: [],
+    sunrise: sun(daily.sunrise), sunset: sun(daily.sunset),
     updatedAt: now, partial: false,
   };
   let received = false;
-  for (let i = 0; i < HOURS; i++) {
-    const timestamp = start + i * 3600;
-    const t = time[i] === timestamp ? reading(temperatures[i], -100, 100) : null;
-    const p = time[i] === timestamp ? reading(probabilities[i], 0, 100) : null;
-    received ||= timestamp * 1000 >= now - 3600_000 && (t !== null || p !== null);
-    if (t === null || p === null) forecast.partial = true;
-    // A short response may cross midnight since the previous refresh.
-    const oldIndex = previous ? (timestamp - previous.start) / 3600 : -1;
-    const oldT = previous?.temperature[oldIndex];
-    const oldP = previous?.rain[oldIndex];
-    if ((t === null && oldT != null) || (p === null && oldP != null)) forecast.cached = true;
-    forecast.temperature.push(t ?? oldT ?? null);
-    forecast.rain.push(p ?? oldP ?? null);
+  for (const metric of METRICS) {
+    const { name, unit, offset } = HOURLY_FIELDS[metric];
+    const values = units[name] === undefined || units[name] === unit ? array(raw.hourly[name]) : [];
+    for (let i = 0; i < HOURS; i++) {
+      const timestamp = start + i * 3600;
+      const value = values[i];
+      // Only accept hourly accumulations. A total in mm over one hour is
+      // numerically the mean rate in mm/h, even across London clock changes.
+      const hourly = !offset || i === 0 || time[i - 1] === timestamp - 3600;
+      if (hourly && time[i] === timestamp && validReading(metric, value)) {
+        received ||= timestamp * 1000 >= now - 3600_000;
+        forecast[metric].push(value);
+      } else {
+        forecast.partial = true;
+        // Match cached values by instant across midnight and tolerate older
+        // snapshots that only contain temperature and rain probability.
+        const oldIndex = previous ? (timestamp - previous.start) / 3600 : -1;
+        const old = previous?.[metric]?.[oldIndex];
+        if (old != null) forecast.cached = true;
+        forecast[metric].push(old ?? null);
+      }
+    }
   }
   if (!received) return;
   for (const field of ["sunrise", "sunset"] as const) {
@@ -77,12 +86,14 @@ async function fetchBatch(keys: string[], snapshot: WeatherSnapshot) {
   const params = new URLSearchParams({
     latitude: points.map(p => p[0]).join(","),
     longitude: points.map(p => p[1]).join(","),
-    hourly: "apparent_temperature,precipitation_probability",
+    hourly: METRICS.map(metric => HOURLY_FIELDS[metric].name).join(","),
     daily: "sunrise,sunset",
     forecast_days: String(FORECAST_DAYS),
     timezone: LONDON_TIME_ZONE,
     timeformat: "unixtime",
     temperature_unit: "celsius",
+    precipitation_unit: "mm",
+    wind_speed_unit: "kmh",
   });
   const response = await fetch("https://api.open-meteo.com/v1/forecast?" + params, {
     signal: AbortSignal.timeout(TIMEOUT_MS),

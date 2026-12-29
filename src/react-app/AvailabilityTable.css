@@ -13,6 +13,16 @@
   --night: #061938;
   --glow: #ffb16b;
   --day: #fff;
+  --weather-light-blue: #00738c;
+  --weather-blue: #1c4ebe;
+  --weather-green: #087040;
+  --weather-yellow: #826300;
+  --weather-orange: #a64900;
+  --weather-red: #bb203e;
+  --weather-purple: #7729ba;
+  --reading-font: 500 11px/1.4 Consolas, "Liberation Mono", monospace;
+  --time-width: 66px;
+  --table-min: 1250px;
   margin: 24px 0 0;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -32,12 +42,18 @@
     --special: #56340c;
     --sold: #2f2333;
     --danger: #ff919b;
+    --weather-light-blue: #99efff;
+    --weather-blue: #79b4ff;
+    --weather-green: #66e3a1;
+    --weather-yellow: #ffe472;
+    --weather-orange: #ffac5e;
+    --weather-red: #ff8c95;
+    --weather-purple: #d3a4ff;
   }
 }
 
 .availability svg { width: 15px; height: 15px; flex: none; }
-.grid-summary, .conditions, .conditions span,
-.solar, .solar span { display: flex; align-items: center; gap: 4px; }
+.grid-summary, .solar, .solar span { display: flex; align-items: center; gap: 4px; }
 .grid-summary { flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; }
 .warning, .failed .cell-label, .booked .cell-label { color: var(--danger); }
 
@@ -49,13 +65,16 @@
   background: var(--surface);
 }
 .grid-scroll table {
+  font: var(--reading-font);
   width: 100%;
-  min-width: 1250px;
+  /* Reserve two 5px insets, three 5px gaps and a border per day. */
+  min-width: max(var(--table-min), calc(var(--time-width) + 1px + var(--day-count) * (var(--reading-width) + 26px)));
   border-spacing: 0;
   table-layout: fixed;
   text-align: center;
 }
 .grid-scroll th, .grid-scroll td {
+  font: 14px/1.5 system-ui, Arial;
   padding: 0;
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
@@ -73,7 +92,7 @@
   z-index: 2;
   height: 61px;
 }
-.grid-scroll tr > th:first-child { left: 0; width: 66px; }
+.grid-scroll tr > th:first-child { left: 0; width: var(--time-width); }
 .grid-scroll thead th:first-child { z-index: 3; }
 .solar { justify-content: center; gap: 13px; font-size: 12px; font-weight: 500; color: var(--gold); }
 .solar svg { color: #efa635; }
@@ -84,23 +103,27 @@
   color: var(--muted);
 }
 .conditions {
-  container-type: inline-size;
+  display: grid;
+  grid-template-columns: var(--reading-tracks);
+  font: var(--reading-font);
   position: absolute;
   top: 6px;
-  left: 7px;
-  right: 9px;
+  left: 5px;
+  right: 5px;
   justify-content: space-between;
-  gap: 0;
+  white-space: nowrap;
   pointer-events: none;
-  font-size: 12px;
-  font-weight: 500;
 }
-.conditions span { gap: 1px; white-space: nowrap; }
-.conditions span:last-child { color: var(--blue); gap: 3px; }
-@container (width < 152px) {
-  .conditions span { font-size: 11px; }
-  .conditions svg { width: 13px; }
-}
+.conditions > :first-child { text-align: left; }
+.conditions > :last-child { text-align: right; }
+.conditions [data-colour="neutral"] { color: var(--muted); }
+.conditions [data-colour="light-blue"] { color: var(--weather-light-blue); }
+.conditions [data-colour="blue"] { color: var(--weather-blue); }
+.conditions [data-colour="green"] { color: var(--weather-green); }
+.conditions [data-colour="yellow"] { color: var(--weather-yellow); }
+.conditions [data-colour="orange"] { color: var(--weather-orange); }
+.conditions [data-colour="red"] { color: var(--weather-red); }
+.conditions [data-colour="purple"] { color: var(--weather-purple); }
 .cell-label { display: inline-block; font-size: 12px; padding-top: 12px; }
 .failed .cell-label span {
   display: inline-block;
@@ -132,8 +155,7 @@
 .grid-scroll .loading .cell-label { color: var(--blue); }
 
 @media (max-width: 600px) {
-  .grid-scroll tr > th:first-child { width: 54px; font-size: 12px; }
-  .grid-scroll table { min-width: 1180px; }
-  .conditions { font-size: 11px; left: 4px; right: 5px; }
+  .availability { --time-width: 54px; --table-min: 1180px; }
+  .grid-scroll tr > th:first-child { font-size: 12px; }
   .grid-scroll td { height: 84px; }
 }

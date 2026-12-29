@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { includesStartTime, type GridResponse, type ScanMode } from "../availability";
 import { londonTime } from "../london";
+import { METRICS } from "../weather";
 import { forecastView } from "./forecast";
+import { metricLabels } from "./weatherValues";
 import { bookingDays, bookingTimes, sunlightStyle } from "./grid";
 import { useWeather } from "./useWeather";
 import "./AvailabilityTable.css";
@@ -20,14 +22,12 @@ const labels = {
   unknown: "Unknown", booked: "Booked", available: "Available",
 };
 
-function Icon({ name }: { name: "temperature" | "rain" | "rise" | "set" }) {
+function SolarIcon({ sunrise }: { sunrise: boolean }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {name === "temperature" ? <path d="M14.5 13.5V5a2.5 2.5 0 0 0-5 0v8.5a4.5 4.5 0 1 0 5 0ZM12 10v8m0 0h.01" />
-        : name === "rain" ? <path d="M5 15a4.4 4.4 0 0 1 .4-8.6A6.3 6.3 0 0 1 17 7a4 4 0 0 1 2 7.8M9 14l-2 4m7-4-3 7m8-4-1 2" />
-        : <><path d="M2 18h20M5 21h14M6 18a6 6 0 0 1 12 0M4 10l2 2m14-2-2 2M12 9V2" />
-          <path d={name === "rise" ? "m9 5 3-3 3 3" : "m9 6 3 3 3-3"} /></>}
+      <path d="M2 18h20M5 21h14M6 18a6 6 0 0 1 12 0M4 10l2 2m14-2-2 2M12 9V2" />
+      <path d={sunrise ? "m9 5 3-3 3 3" : "m9 6 3 3 3-3"} />
     </svg>
   );
 }
@@ -41,8 +41,26 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
   const { snapshot, failed } = useWeather();
   const weather = useMemo(() => forecastView(snapshot, venueIds), [snapshot, venueIds]);
   const { date: today, time: currentTime } = londonTime(now);
-  const days = bookingDays(today, mode);
-  const times = bookingTimes(data?.slots ?? []);
+  const days = useMemo(() => bookingDays(today, mode), [today, mode]);
+  const times = useMemo(() => bookingTimes(data?.slots ?? []), [data?.slots]);
+  const { conditions, tableStyle } = useMemo(() => {
+    // Give each metric one track shared by every cell. Long venue ranges
+    // can widen the scrollable table without shrinking individual readings.
+    const widths = METRICS.map(() => 1);
+    const conditions = times.map(time => days.map(({ date }) => {
+      const readings = weather.hour(date, time);
+      readings.forEach(({ lower, text }, i) => {
+        widths[i] = Math.max(widths[i], text.length + (lower ? lower.text.length + 1 : 0));
+      });
+      return readings;
+    }));
+    const tableStyle = {
+      "--reading-tracks": widths.map(width => width + "ch").join(" "),
+      "--reading-width": widths.reduce((sum, width) => sum + width, 0) + "ch",
+      "--day-count": days.length,
+    } as CSSProperties;
+    return { conditions, tableStyle };
+  }, [weather, days, times]);
   const slots = new Map(data?.slots.map(s => [s.date + s.time, s]));
   const highlights = new Set(data?.venue_slots.filter(s => s.venue_id === "st_johns_park")
     .map(s => s.date + s.time));
@@ -66,7 +84,7 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
         </div>
       )}
       <div className="grid-scroll" tabIndex={0} role="region" aria-label="Hourly court availability and weather">
-        <table>
+        <table style={tableStyle}>
           <thead>
             <tr>
               <th scope="col" aria-label="Time in London" />
@@ -76,8 +94,8 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
                   <th scope="col" key={day.date}>
                     <time dateTime={day.date}>{day.label}</time>
                     <div className="solar">
-                      <span aria-label="Sunrise"><Icon name="rise" />{sun.sunrise ?? "—"}</span>
-                      <span aria-label="Sunset"><Icon name="set" />{sun.sunset ?? "—"}</span>
+                      <span aria-label="Sunrise"><SolarIcon sunrise />{sun.sunrise ?? "—"}</span>
+                      <span aria-label="Sunset"><SolarIcon sunrise={false} />{sun.sunset ?? "—"}</span>
                     </div>
                   </th>
                 );
@@ -88,10 +106,9 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
             {times.map((time, i) => (
               <tr key={time}>
                 <th scope="row" style={sunlightStyle(time, times[i + 1], sunrise, sunset)}>{time}</th>
-                {days.map(({ date, label, window }) => {
+                {days.map(({ date, label, window }, dayIndex) => {
                   const key = date + time;
                   const slot = slots.get(key);
-                  const conditions = weather.hour(date, time);
                   const outside = !window || !includesStartTime(window, time);
                   const past = date === today && time < currentTime;
                   const state = outside ? "outside" : past ? "past" : loading ? "loading"
@@ -101,12 +118,12 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
                     <td key={key} className={state + (highlights.has(key) ? " favourite" : "")}
                       aria-description={outside ? "Not scanned" : undefined}>
                       <div className="conditions">
-                        <span aria-label={`Feels like ${conditions.temperature}`}>
-                          <Icon name="temperature" />{conditions.temperature}
-                        </span>
-                        <span aria-label={`Precipitation probability ${conditions.rain}`}>
-                          <Icon name="rain" />{conditions.rain}
-                        </span>
+                        {conditions[i][dayIndex].map(({ metric, text, colour, lower }) => (
+                          <span key={metric} data-colour={colour}
+                            aria-label={`${metricLabels[metric]} ${lower ? lower.text + "–" : ""}${text}`}>
+                            {lower && <span data-colour={lower.colour}>{lower.text}–</span>}{text}
+                          </span>
+                        ))}
                       </div>
                       {state === "available" && slot ? (
                         <button type="button" onClick={() => openSlot(date, time, slot.count)}
