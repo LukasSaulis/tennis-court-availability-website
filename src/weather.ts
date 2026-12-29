@@ -31,6 +31,8 @@ export type Forecast = Record<Metric, Reading[]> & {
 };
 
 export type WeatherSnapshot = {
+  // Older snapshots predate the list of requested hourly fields.
+  hourly?: string;
   attemptedAt: number;
   updatedAt: number | null;
   forecasts: Record<string, Forecast>;

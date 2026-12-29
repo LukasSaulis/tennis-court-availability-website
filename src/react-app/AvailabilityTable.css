@@ -55,7 +55,7 @@
 .availability svg { width: 15px; height: 15px; flex: none; }
 .grid-summary, .solar, .solar span { display: flex; align-items: center; gap: 4px; }
 .grid-summary { flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; }
-.warning, .failed .cell-label, .booked .cell-label { color: var(--danger); }
+.booked .cell-label { color: var(--danger); }
 
 .grid-scroll {
   max-height: min(72vh, 860px);
@@ -125,15 +125,6 @@
 .conditions [data-colour="red"] { color: var(--weather-red); }
 .conditions [data-colour="purple"] { color: var(--weather-purple); }
 .cell-label { display: inline-block; font-size: 12px; padding-top: 12px; }
-.failed .cell-label span {
-  display: inline-block;
-  width: 14px;
-  line-height: 14px;
-  border: 1px solid;
-  border-radius: 50%;
-  margin-right: 5px;
-  font-weight: 700;
-}
 .grid-scroll td.booked { background: var(--sold); }
 .grid-scroll td.available { background: var(--open); }
 .grid-scroll td.available.favourite { background: var(--special); }

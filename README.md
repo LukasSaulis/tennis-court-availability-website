@@ -18,7 +18,9 @@ The calendar always shows today through seven days ahead, from 08:00 to 22:00 in
 
 The Worker fetches 14 days of [Open-Meteo forecasts](https://open-meteo.com/en/docs) in batches and stores a shared snapshot in the `WeatherCache` Durable Object. `wrangler.json` includes the SQLite migration, binding and Cron Trigger for minutes 00 and 30. Deploy the Worker with this configuration to enable background refreshes. Locally, `npm run dev` and `npm run preview` invoke the scheduled handler on startup and every half hour.
 
-The first scheduled event or cache read initializes an empty production cache. After that, only scheduled events call Open-Meteo. The browser reads `/api/weather` at startup and checks for new snapshots a minute after each scheduled refresh. Filters and court refreshes use the snapshot already in memory. A failed update retains timestamped readings. Missing values appear as dashes.
+On startup the weather cache checks the saved query and the time of the last attempt. It refreshes immediately if the hourly fields changed or a scheduled interval was missed. Cron normally updates the cache on each half hour. A Durable Object alarm runs 30 seconds later if Cron missed its turn. In standalone `wrangler dev`, the first weather request starts this alarm and it keeps running while the server is up. Both triggers share one refresh per half-hour interval.
+
+The browser reads `/api/weather` at startup and checks for new snapshots a minute after each scheduled refresh. Filters and court refreshes use the snapshot already in memory. A failed update silently retains timestamped readings. Missing values appear as dashes.
 
 Coordinates in `src/locations.ts` represent court clusters or venue centres from [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Venues at the same site share a forecast. Multiple locations show the lowest and highest readings across matching sites. With no matching venues, the range covers all London sites.
 

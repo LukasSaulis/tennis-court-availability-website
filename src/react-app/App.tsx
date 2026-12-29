@@ -591,7 +591,6 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeSlotDialog, setActiveSlotDialog] = useState<ActiveSlotDialog>(null);
   const [slotDetails, setSlotDetails] = useState<SlotDetail[]>([]);
-  const [slotDetailsError, setSlotDetailsError] = useState<string | null>(null);
   const [slotDetailsLoading, setSlotDetailsLoading] = useState(false);
   const slotDetailsCache = useRef<Map<string, SlotDetail[]>>(new Map());
 
@@ -772,7 +771,6 @@ export default function App() {
       }
 
       setActiveSlotDialog({ date, time, title: formatSlotDialogTitle(date, time) });
-      setSlotDetailsError(null);
 
       const cacheKey = `${appliedVenueIds.join(",")}|${date}|${time}`;
       const cached = slotDetailsCache.current.get(cacheKey);
@@ -804,10 +802,14 @@ export default function App() {
           return left - right;
         });
 
+        if (!sortedVenues.length) {
+          setActiveSlotDialog(null);
+          return;
+        }
         slotDetailsCache.current.set(cacheKey, sortedVenues);
         setSlotDetails(sortedVenues);
-      } catch (e) {
-        if (!signal?.aborted) setSlotDetailsError(e instanceof Error ? e.message : String(e));
+      } catch {
+        if (!signal?.aborted) setActiveSlotDialog(null);
       } finally {
         setSlotDetailsLoading(false);
       }
@@ -1057,15 +1059,7 @@ export default function App() {
             <div style={{ padding: 18, display: "grid", gap: 12, fontSize: 16, fontWeight: 600 }}>
               {slotDetailsLoading && <div>Loading venue details…</div>}
 
-              {!slotDetailsLoading && slotDetailsError && (
-                <div style={{ color: "salmon", fontSize: 16, fontWeight: 600 }}>Error: Could not load slot details.</div>
-              )}
-
-              {!slotDetailsLoading && !slotDetailsError && slotDetails.length === 0 && (
-                <div style={{ color: "salmon", fontSize: 16, fontWeight: 600 }}>No venue details available for this slot.</div>
-              )}
-
-              {!slotDetailsLoading && !slotDetailsError && slotDetails.map((detail) => {
+              {!slotDetailsLoading && slotDetails.map((detail) => {
                 const court = courtById.get(detail.venue_id);
                 const label = court ? `${court.label}` : detail.venue_id;
 

@@ -19,12 +19,16 @@ function displayed(view, date, time) {
 
 function fakeStorage() {
   const storage = new Map();
-  return { get: async k => storage.get(k), put: async (k, v) => storage.set(k, structuredClone(v)) };
+  return {
+    get: async k => storage.get(k),
+    put: async (k, v) => storage.set(k, structuredClone(v)),
+    setAlarm: async at => storage.set("alarm", at),
+  };
 }
 
 function environment(storage) {
   const cache = new WeatherCache({ storage });
-  return { WEATHER: {
+  return { alarm: () => cache.alarm(), WEATHER: {
     idFromName: name => name,
     get(name) {
       assert.equal(name, "london");
@@ -140,23 +144,67 @@ test("weather values omit trailing zeros, retain valid zeroes and use neutral da
   }
 });
 
-test("older caches keep their two readings until the next scheduled refresh", async t => {
+test("a two-field snapshot upgrades immediately on startup even within the same half hour", async t => {
   const calls = simulateWeather(t);
   const snapshot = await refreshForecasts();
-  delete snapshot.forecasts[key].precipitation;
-  delete snapshot.forecasts[key].wind;
+  delete snapshot.hourly;
+  for (const forecast of Object.values(snapshot.forecasts)) {
+    delete forecast.precipitation;
+    delete forecast.wind;
+  }
   const storage = fakeStorage();
   await storage.put("snapshot", snapshot);
   const env = environment(storage);
-  const old = forecastView(await (await read(env)).json(), [testId]);
-  assert.ok(old.partial);
-  assert.deepEqual(displayed(old, "2026-12-20", "10:00"), ["0°C", "11%", "—", "—"]);
-  assert.equal(calls.length, locations.size);
-  t.mock.timers.tick(WEATHER_INTERVAL);
-  await tick(env);
-  const fresh = forecastView(await (await read(env)).json(), [testId]);
+  const [first] = await Promise.all([read(env, { "If-None-Match": `"${today}"` }), read(env), tick(env)]);
+  assert.equal(first.status, 200);
+  const fresh = forecastView(await first.json(), [testId]);
   assert.equal(fresh.partial, false);
   assert.deepEqual(displayed(fresh, "2026-12-20", "10:00"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
+  await read(environment(storage));
+  assert.equal(calls.length, locations.size * 2);
+});
+
+test("after a missed cron, a cold start catches up and alarms refresh without visitors", async t => {
+  const calls = simulateWeather(t);
+  const storage = fakeStorage();
+  await read(environment(storage));
+  t.mock.timers.tick(3 * WEATHER_INTERVAL);
+  const env = environment(storage);
+  const snapshot = await (await read(env)).json();
+  assert.equal(snapshot.updatedAt, Date.now());
+  const alarm = await storage.get("alarm");
+  assert.equal(alarm, today + 4 * WEATHER_INTERVAL + 30_000);
+  t.mock.timers.tick(alarm - Date.now());
+  await env.alarm();
+  assert.equal((await storage.get("snapshot")).updatedAt, alarm);
+  assert.equal(await storage.get("alarm"), alarm + WEATHER_INTERVAL);
+  await tick(env);
+  assert.equal(calls.length, locations.size * 3);
+  t.mock.timers.tick(WEATHER_INTERVAL);
+  await Promise.all([tick(env), env.alarm(), read(env)]);
+  assert.equal(calls.length, locations.size * 4);
+});
+
+test("an unsuccessful upgrade keeps the legacy readings and waits until the next period to retry", async t => {
+  let offline = false;
+  const calls = simulateWeather(t, entries => offline ? new Response(null, { status: 503 }) : Response.json(entries));
+  const previous = await refreshForecasts();
+  delete previous.hourly;
+  delete previous.forecasts[key].precipitation;
+  delete previous.forecasts[key].wind;
+  const storage = fakeStorage();
+  await storage.put("snapshot", previous);
+  offline = true;
+  const cached = await (await read(environment(storage))).json();
+  assert.deepEqual(displayed(forecastView(cached, [testId]), "2026-12-20", "10:00"), ["0°C", "11%", "—", "—"]);
+  const restarted = environment(storage);
+  await read(restarted);
+  assert.equal(calls.length, locations.size * 2);
+  offline = false;
+  t.mock.timers.tick(WEATHER_INTERVAL);
+  await restarted.alarm();
+  const next = await (await read(restarted)).json();
+  assert.deepEqual(displayed(forecastView(next, [testId]), "2026-12-20", "10:00"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
 });
 
 test("a sub-hourly interval cannot be reported as an hourly precipitation rate", async t => {

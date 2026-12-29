@@ -38,7 +38,7 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
     const clock = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(clock);
   }, []);
-  const { snapshot, failed } = useWeather();
+  const snapshot = useWeather();
   const weather = useMemo(() => forecastView(snapshot, venueIds), [snapshot, venueIds]);
   const { date: today, time: currentTime } = londonTime(now);
   const days = useMemo(() => bookingDays(today, mode), [today, mode]);
@@ -66,21 +66,16 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
     .map(s => s.date + s.time));
   const hasFailures = venueIds.some(id => data?.venue_scan_status[id] === "failed");
   const failedDates = new Set(data?.failed_dates ?? (hasFailures ? days.map(d => d.date) : []));
-  const weatherWarning = !snapshot && !failed ? null : !weather.count ? "Weather unavailable"
-    : failed || weather.stale(now) ? "Stale forecast" : weather.partial ? "Partial forecast" : null;
-
   const scanStatus = !venueIds.length ? "No matching venues" : loading ? "Scanning courts…"
     : error || hasFailures ? null
-    : !data ? "Waiting for refresh"
-    : !data.slots.some(s => s.count || s.status === "booked") ? "No confirmed availability data" : "Court availability";
+    : !data ? "Waiting for refresh" : "Court availability";
   const { sunrise, sunset } = weather.solar(today);
 
   return (
     <section className="availability" aria-label="Court availability">
-      {(scanStatus || weatherWarning) && (
+      {scanStatus && (
         <div className="grid-summary" role="status">
-          {scanStatus && <strong>{scanStatus}</strong>}
-          {weatherWarning && <span className="warning">{weatherWarning}</span>}
+          <strong>{scanStatus}</strong>
         </div>
       )}
       <div className="grid-scroll" tabIndex={0} role="region" aria-label="Hourly court availability and weather">
@@ -132,10 +127,7 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
                           {slot.count === 1 ? "venue" : "venues"}
                         </button>
                       ) : state !== "outside" && (
-                        <span className="cell-label">
-                          {state === "failed" && <span aria-label="Scan failed">!</span>}
-                          {labels[state]}
-                        </span>
+                        <span className="cell-label">{labels[state]}</span>
                       )}
                     </td>
                   );

@@ -8,6 +8,7 @@ import {
 const BATCH_SIZE = 24;
 const TIMEOUT_MS = 15_000;
 const HOURS = FORECAST_DAYS * 24;
+const HOURLY = METRICS.map(metric => HOURLY_FIELDS[metric].name).join(",");
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -86,7 +87,7 @@ async function fetchBatch(keys: string[], snapshot: WeatherSnapshot) {
   const params = new URLSearchParams({
     latitude: points.map(p => p[0]).join(","),
     longitude: points.map(p => p[1]).join(","),
-    hourly: METRICS.map(metric => HOURLY_FIELDS[metric].name).join(","),
+    hourly: HOURLY,
     daily: "sunrise,sunset",
     forecast_days: String(FORECAST_DAYS),
     timezone: LONDON_TIME_ZONE,
@@ -114,7 +115,8 @@ async function fetchBatch(keys: string[], snapshot: WeatherSnapshot) {
 
 export async function refreshForecasts(previous?: WeatherSnapshot): Promise<WeatherSnapshot> {
   const snapshot: WeatherSnapshot = {
-    attemptedAt: Date.now(), updatedAt: previous?.updatedAt ?? null, forecasts: { ...previous?.forecasts },
+    hourly: HOURLY, attemptedAt: Date.now(), updatedAt: previous?.updatedAt ?? null,
+    forecasts: { ...previous?.forecasts },
   };
   const keys = [...locations.keys()];
   const batches = [];
@@ -129,33 +131,45 @@ export async function refreshForecasts(previous?: WeatherSnapshot): Promise<Weat
 }
 
 // One named SQLite Durable Object owns the persisted snapshot across all Worker isolates.
-// Only the internal cron call may refresh an existing cache, even if a previous fetch failed.
 export class WeatherCache {
   private state: DurableObjectState;
   private snapshot?: WeatherSnapshot;
-  private pending?: Promise<WeatherSnapshot>;
+  private pending?: Promise<void>;
 
   constructor(state: DurableObjectState) {
     this.state = state;
   }
 
-  private async update() {
-    const next = await refreshForecasts(this.snapshot);
-    await this.state.storage.put("snapshot", next);
-    this.snapshot = next;
-    return next;
+  private async refreshIfDue() {
+    const storage = this.state.storage;
+    this.snapshot ??= await storage.get<WeatherSnapshot>("snapshot");
+    const now = Date.now();
+    const period = now - now % WEATHER_INTERVAL;
+    // Upgrade an older query immediately. Keep its valid readings as fallback
+    // and record the attempt even on failure so repeated reads can't retry it.
+    if (this.snapshot?.hourly !== HOURLY || this.snapshot.attemptedAt < period) {
+      const next = await refreshForecasts(this.snapshot);
+      await storage.put("snapshot", next);
+      this.snapshot = next;
+    }
+    // Cron normally moves this alarm forward before it fires. In wrangler dev
+    // or after a missed trigger, the alarm keeps the same half-hour cadence.
+    await storage.setAlarm(period + WEATHER_INTERVAL + 30_000);
+  }
+
+  private sync() {
+    return this.pending ??= this.refreshIfDue().finally(() => { this.pending = undefined; });
+  }
+
+  async alarm() {
+    await this.sync();
   }
 
   async fetch(request: Request) {
-    this.snapshot ??= await this.state.storage.get<WeatherSnapshot>("snapshot");
     const scheduled = request.method === "POST";
-    const bucket = (ms: number) => Math.floor(ms / WEATHER_INTERVAL);
-    if (!this.snapshot || (scheduled && bucket(this.snapshot.attemptedAt) < bucket(Date.now()))) {
-      this.pending ??= this.update().finally(() => { this.pending = undefined; });
-      await this.pending;
-    }
+    if (!this.snapshot || scheduled || this.pending) await this.sync();
     if (scheduled) return new Response(null, { status: 204 });
-    const etag = `"${this.snapshot!.attemptedAt}"`;
+    const etag = `"${HOURLY}-${this.snapshot!.attemptedAt}"`;
     const headers = { "Cache-Control": "no-cache", ETag: etag };
     return request.headers.get("If-None-Match") === etag
       ? new Response(null, { status: 304, headers })

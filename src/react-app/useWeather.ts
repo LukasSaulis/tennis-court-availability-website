@@ -5,7 +5,6 @@ import { WEATHER_INTERVAL, type WeatherSnapshot } from "../weather";
 // enter the effect, and the scheduled Worker runs even when every tab is closed.
 export function useWeather() {
   const [snapshot, setSnapshot] = useState<WeatherSnapshot | null>(null);
-  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,10 +27,8 @@ export function useWeather() {
           etag = response.headers.get("ETag");
           setSnapshot(next);
         }
-        setFailed(false);
       } catch {
         if (controller.signal.aborted) return;
-        setFailed(true);
         retry = true;
       }
       // Pick up each cron result a minute after the half hour.
@@ -44,5 +41,5 @@ export function useWeather() {
       window.clearTimeout(timer);
     };
   }, []);
-  return { snapshot, failed };
+  return snapshot;
 }
