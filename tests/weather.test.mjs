@@ -2,19 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import worker, { WeatherCache } from "../src/worker/index.ts";
-import { refreshForecasts } from "../src/worker/weather.ts";
-import { locations, VENUE_COORDINATES } from "../src/locations.ts";
+import { refreshForecast } from "../src/worker/weather.ts";
 import { londonTime } from "../src/london.ts";
 import { WEATHER_INTERVAL } from "../src/weather.ts";
 import { forecastView } from "../src/react-app/forecast.ts";
 import { weatherColour, weatherValue } from "../src/react-app/weatherValues.ts";
 
 const today = Date.parse("2026-12-20T00:00Z");
-const testId = "barley_lane_rec_ground";
-const key = VENUE_COORDINATES[testId].join(",");
+const point = [51.51, -0.12];
 
 function displayed(view, date, time) {
-  return view.hour(date, time).map(({ lower, text }) => (lower ? lower.text + "–" : "") + text);
+  return view.hour(date, time).map(({ text }) => text);
 }
 
 function fakeStorage() {
@@ -26,8 +24,8 @@ function fakeStorage() {
   };
 }
 
-function environment(storage) {
-  const cache = new WeatherCache({ storage });
+function environment(storage, coordinates = point.join(",")) {
+  const cache = new WeatherCache({ storage }, { WEATHER_COORDINATES: coordinates });
   return { alarm: () => cache.alarm(), WEATHER: {
     idFromName: name => name,
     get(name) {
@@ -39,7 +37,6 @@ function environment(storage) {
 
 function simulateWeather(t, responder) {
   t.mock.timers.enable({ apis: ["Date"], now: today });
-  t.mock.method(console, "warn", () => {});
   const requests = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const parsed = new URL(url);
@@ -52,28 +49,30 @@ function simulateWeather(t, responder) {
     assert.equal(params.get("temperature_unit"), "celsius");
     assert.equal(params.get("precipitation_unit"), "mm");
     assert.equal(params.get("wind_speed_unit"), "kmh");
-    const lat = params.get("latitude").split(",");
-    const lon = params.get("longitude").split(",");
+    assert.equal(params.get("daily"), "sunrise,sunset");
+    const lat = params.get("latitude");
+    const lon = params.get("longitude");
+    assert.ok(lat && !lat.includes(","));
+    assert.ok(lon && !lon.includes(","));
     const n = 24 * Number(params.get("forecast_days"));
     assert.ok(n >= 14 * 24);
-    const keys = lat.map((value, i) => value + "," + lon[i]);
-    requests.push(...keys);
-    const entries = keys.map((id, i) => ({
-      latitude: Number(lat[i]), longitude: Number(lon[i]),
+    requests.push(lat + "," + lon);
+    const entry = {
+      latitude: Number(lat), longitude: Number(lon),
       hourly_units: { apparent_temperature: "°C", precipitation_probability: "%", precipitation: "mm", wind_speed_10m: "km/h" },
       hourly: {
         time: Array.from({ length: n }, (_, hour) => today / 1000 + hour * 3600),
-        apparent_temperature: Array(n).fill(id === key ? 0 : 7),
+        apparent_temperature: Array(n).fill(0),
         precipitation_probability: Array.from({ length: n }, (_, hour) => hour % 24),
-        precipitation: Array.from({ length: n }, (_, hour) => id === key ? (hour % 24) / 100 : 0.6),
-        wind_speed_10m: Array.from({ length: n }, (_, hour) => id === key ? hour % 24 : 32),
+        precipitation: Array.from({ length: n }, (_, hour) => (hour % 24) / 100),
+        wind_speed_10m: Array.from({ length: n }, (_, hour) => hour % 24),
       },
       daily: {
         sunrise: Array.from({ length: n / 24 }, (_, i) => today / 1000 + i * 86400 + 8 * 3600),
         sunset: Array.from({ length: n / 24 }, (_, i) => today / 1000 + i * 86400 + 16 * 3600),
       },
-    }));
-    return responder ? responder(entries) : Response.json(entries);
+    };
+    return responder ? responder(entry) : Response.json(entry);
   });
   return requests;
 }
@@ -115,7 +114,7 @@ test("weather colours immediately below, at and above each threshold use unround
   for (const [metric, casesForMetric] of Object.entries(cases)) {
     for (const [boundary, ...expected] of casesForMetric) {
       const values = [boundary - 0.0001, boundary, boundary + 0.0001];
-      assert.deepEqual(values.map(v => weatherValue(metric, [v]).colour), expected, metric + " " + boundary);
+      assert.deepEqual(values.map(v => weatherValue(metric, v).colour), expected, metric + " " + boundary);
     }
   }
 });
@@ -136,32 +135,64 @@ test("weather values omit trailing zeros, retain valid zeroes and use neutral da
     ["wind", 29.8, "30km/h", "red"],
   ];
   for (const [metric, value, text, colour] of cases) {
-    assert.deepEqual(weatherValue(metric, [value]), { metric, text, colour, lower: null });
+    assert.deepEqual(weatherValue(metric, value), { metric, text, colour });
     for (const invalid of [null, undefined, NaN, Infinity, -Infinity, false, "0", {}, []]) {
       assert.equal(weatherColour(metric, invalid), "neutral");
-      assert.equal(weatherValue(metric, [invalid]).text, "—");
+      assert.equal(weatherValue(metric, invalid).text, "—");
     }
   }
 });
 
+test("switching from venue data or another location cannot reuse its forecast, even during an outage", async t => {
+  let offline = false;
+  const requests = simulateWeather(t, entry => offline ? new Response(null, { status: 503 }) : Response.json(entry));
+  const storage = fakeStorage();
+  const previous = await refreshForecast(point);
+  const venue = "51.55,-0.07";
+  await storage.put("snapshot", { attemptedAt: today, forecasts: { [venue]: previous.forecast } });
+  const current = await (await read(environment(storage))).json();
+  assert.ok(current.forecast);
+  assert.deepEqual(requests, [point.join(","), point.join(",")]);
+  offline = true;
+  const newLocation = "51.505,0.004";
+  const env = environment(storage, newLocation);
+  const result = await (await read(env)).json();
+  assert.equal(result.forecast, null);
+  assert.equal(result.updatedAt, null);
+  assert.equal(requests.at(-1), newLocation);
+  offline = false;
+  t.mock.timers.tick(WEATHER_INTERVAL);
+  await tick(env);
+  assert.ok((await (await read(env)).json()).forecast);
+  assert.deepEqual(requests, [point.join(","), point.join(","), newLocation, newLocation]);
+});
+
+test("missing or invalid coordinates never trigger a request or return an unrelated location", async t => {
+  const requests = simulateWeather(t);
+  const storage = fakeStorage();
+  await read(environment(storage));
+  for (const invalid of [null, "", ",", "51,", "NaN,1", "-91,1", "1,181", "50,1,2"]) {
+    const result = await (await read(environment(storage, invalid))).json();
+    assert.equal(result.forecast, null);
+  }
+  assert.deepEqual(requests, [point.join(",")]);
+});
+
 test("a two-field snapshot upgrades immediately on startup even within the same half hour", async t => {
   const calls = simulateWeather(t);
-  const snapshot = await refreshForecasts();
-  delete snapshot.hourly;
-  for (const forecast of Object.values(snapshot.forecasts)) {
-    delete forecast.precipitation;
-    delete forecast.wind;
-  }
+  const snapshot = await refreshForecast(point);
+  delete snapshot.forecast.precipitation;
+  delete snapshot.forecast.wind;
   const storage = fakeStorage();
-  await storage.put("snapshot", snapshot);
+  await storage.put("snapshot", { location: point.join(","), snapshot });
   const env = environment(storage);
   const [first] = await Promise.all([read(env, { "If-None-Match": `"${today}"` }), read(env), tick(env)]);
   assert.equal(first.status, 200);
-  const fresh = forecastView(await first.json(), [testId]);
+  const fresh = forecastView(await first.json());
   assert.equal(fresh.partial, false);
   assert.deepEqual(displayed(fresh, "2026-12-20", "10:00"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
   await read(environment(storage));
-  assert.equal(calls.length, locations.size * 2);
+  assert.equal(calls.length, 2);
 });
 
 test("after a missed cron, a cold start catches up and alarms refresh without visitors", async t => {
@@ -176,70 +207,64 @@ test("after a missed cron, a cold start catches up and alarms refresh without vi
   assert.equal(alarm, today + 4 * WEATHER_INTERVAL + 30_000);
   t.mock.timers.tick(alarm - Date.now());
   await env.alarm();
-  assert.equal((await storage.get("snapshot")).updatedAt, alarm);
+  assert.equal((await storage.get("snapshot")).snapshot.updatedAt, alarm);
   assert.equal(await storage.get("alarm"), alarm + WEATHER_INTERVAL);
   await tick(env);
-  assert.equal(calls.length, locations.size * 3);
+  assert.equal(calls.length, 3);
   t.mock.timers.tick(WEATHER_INTERVAL);
   await Promise.all([tick(env), env.alarm(), read(env)]);
-  assert.equal(calls.length, locations.size * 4);
+  assert.equal(calls.length, 4);
 });
 
 test("an unsuccessful upgrade keeps the legacy readings and waits until the next period to retry", async t => {
   let offline = false;
-  const calls = simulateWeather(t, entries => offline ? new Response(null, { status: 503 }) : Response.json(entries));
-  const previous = await refreshForecasts();
-  delete previous.hourly;
-  delete previous.forecasts[key].precipitation;
-  delete previous.forecasts[key].wind;
+  const calls = simulateWeather(t, entry => offline ? new Response(null, { status: 503 }) : Response.json(entry));
+  const previous = await refreshForecast(point);
+  delete previous.forecast.precipitation;
+  delete previous.forecast.wind;
   const storage = fakeStorage();
-  await storage.put("snapshot", previous);
+  await storage.put("snapshot", { location: point.join(","), snapshot: previous });
   offline = true;
   const cached = await (await read(environment(storage))).json();
-  assert.deepEqual(displayed(forecastView(cached, [testId]), "2026-12-20", "10:00"), ["0°C", "11%", "—", "—"]);
+  assert.deepEqual(displayed(forecastView(cached), "2026-12-20", "10:00"), ["0°C", "11%", "—", "—"]);
   const restarted = environment(storage);
   await read(restarted);
-  assert.equal(calls.length, locations.size * 2);
+  assert.equal(calls.length, 2);
   offline = false;
   t.mock.timers.tick(WEATHER_INTERVAL);
   await restarted.alarm();
   const next = await (await read(restarted)).json();
-  assert.deepEqual(displayed(forecastView(next, [testId]), "2026-12-20", "10:00"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
+  assert.deepEqual(displayed(forecastView(next), "2026-12-20", "10:00"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
 });
 
 test("a sub-hourly interval cannot be reported as an hourly precipitation rate", async t => {
-  simulateWeather(t, entries => {
-    for (const location of entries) {
-      location.hourly.time[10] += 45 * 60;
-      location.hourly.precipitation[11] = 0.6;
-    }
-    return Response.json(entries);
+  simulateWeather(t, entry => {
+    entry.hourly.time[10] += 45 * 60;
+    entry.hourly.precipitation[11] = 0.6;
+    return Response.json(entry);
   });
-  const view = forecastView(await refreshForecasts(), [testId]);
+  const view = forecastView(await refreshForecast(point));
   assert.deepEqual(displayed(view, "2026-12-20", "10:00"), Array(4).fill("—"));
   assert.deepEqual(displayed(view, "2026-12-20", "11:00"), ["0°C", "12%", "0.12mm/h", "11km/h"]);
 });
 
-test("cron runs twice an hour without visitors, covers every venue, and persists across restarts", async t => {
+test("cron runs twice an hour without visitors, requests only the configured location, and persists across restarts", async t => {
   const config = JSON.parse(readFileSync("wrangler.json", "utf8"));
   assert.deepEqual(config.triggers.crons, ["*/30 * * * *"]);
   const requests = simulateWeather(t);
   const storage = fakeStorage();
   const env = environment(storage);
   await tick(env);
-  assert.deepEqual(new Set(requests), new Set(locations.keys()));
-  assert.equal(requests.length, locations.size);
+  assert.deepEqual(requests, [point.join(",")]);
   t.mock.timers.tick(WEATHER_INTERVAL);
   await Promise.all([tick(env), tick(env)]);
-  assert.equal(requests.length, locations.size * 2);
+  assert.equal(requests.length, 2);
   const afterRestart = environment(storage);
   const response = await read(afterRestart);
   assert.equal((await response.json()).updatedAt, today + WEATHER_INTERVAL);
   const recheck = await read(afterRestart, { "If-None-Match": response.headers.get("ETag") });
   assert.equal(recheck.status, 304);
-  const health = await (await worker.fetch(new Request("https://app.test/api/health"))).json();
-  assert.deepEqual(Object.keys(VENUE_COORDINATES).sort(), health.venues.sort());
-  assert.equal(requests.length, locations.size * 2);
+  assert.equal(requests.length, 2);
 });
 
 test("a cold cache loads once, simultaneous startup and cron share work, later reads are cache-only", async t => {
@@ -248,117 +273,112 @@ test("a cold cache loads once, simultaneous startup and cron share work, later r
   const [response] = await Promise.all([read(env), read(env), tick(env)]);
   const snapshot = await response.json();
   assert.equal(snapshot.updatedAt, today);
-  const single = forecastView(snapshot, [testId]);
+  const single = forecastView(snapshot);
   assert.deepEqual(displayed(single, "2026-12-22", "10:30"), ["0°C", "11%", "0.11mm/h", "10km/h"]);
   assert.deepEqual(single.solar("2026-12-20"), { sunrise: "08:00", sunset: "16:00" });
   assert.deepEqual(displayed(single, "2027-01-02", "22:00"), ["0°C", "23%", "0.23mm/h", "22km/h"]);
-  const multiple = forecastView(snapshot, [testId, "st_johns_park"]);
-  assert.deepEqual(displayed(multiple, "2026-12-20", "10:00"), ["0–7°C", "11%", "0.11–0.6mm/h", "10–32km/h"]);
-  const wind = multiple.hour("2026-12-20", "10:00")[3];
-  assert.equal(wind.lower.colour, "orange");
-  assert.equal(wind.colour, "purple");
+  assert.deepEqual(Object.keys(snapshot).sort(), ["attemptedAt", "forecast", "updatedAt"]);
+  for (const coordinate of point) {
+    assert.ok(!JSON.stringify(snapshot).includes(String(coordinate)));
+    assert.ok(!response.headers.get("ETag").includes(String(coordinate)));
+  }
   assert.equal(single.stale(today), false);
   assert.equal(single.partial, false);
   assert.equal(single.stale(today + WEATHER_INTERVAL * 2), true);
   t.mock.timers.tick(2 * WEATHER_INTERVAL);
   await read(env);
   await read(env);
-  assert.equal(requests.length, locations.size);
+  assert.deepEqual(requests, [point.join(",")]);
 });
 
 test("failed refreshes retain timestamps and forecasts, a cold failure never fabricates readings", async t => {
   let failure;
-  const calls = simulateWeather(t, entries => {
+  const calls = simulateWeather(t, entry => {
     if (failure === "timeout") throw new DOMException("Timeout", "TimeoutError");
     if (failure === "malformed") return new Response("<html>");
     if (failure === "empty") return Response.json([]);
+    if (failure === "wrong location") return Response.json({ ...entry, latitude: 33 });
     if (failure === "http") return new Response(null, { status: 502 });
-    return Response.json(entries);
+    return Response.json(entry);
   });
   const env = environment(fakeStorage());
   const initial = await (await read(env)).json();
-  for (failure of ["http", "malformed", "empty", "timeout"]) {
+  for (failure of ["http", "malformed", "empty", "wrong location", "timeout"]) {
     t.mock.timers.tick(WEATHER_INTERVAL);
     await tick(env);
     const cached = await (await read(env)).json();
     assert.equal(cached.updatedAt, initial.updatedAt);
-    assert.deepEqual(cached.forecasts[key], initial.forecasts[key]);
-    assert.ok(forecastView(cached, [testId]).stale(Date.now()));
+    assert.deepEqual(cached.forecast, initial.forecast);
+    assert.ok(forecastView(cached).stale(Date.now()));
   }
   const empty = environment(fakeStorage());
   const result = await (await read(empty)).json();
   await read(empty);
   assert.equal(result.updatedAt, null);
-  assert.deepEqual(displayed(forecastView(result, [testId]), "2026-12-20", "10:00"), Array(4).fill("—"));
-  assert.equal(calls.length, locations.size * 6);
+  assert.deepEqual(displayed(forecastView(result), "2026-12-20", "10:00"), Array(4).fill("—"));
+  assert.equal(calls.length, 7);
 });
 
-test("partial responses preserve valid fields, avoid location shifts and mark gaps", async t => {
+test("partial responses preserve valid fields and mark gaps", async t => {
   let partial = false;
-  simulateWeather(t, entries => {
+  simulateWeather(t, entry => {
     if (partial) {
-      entries[0] = null;
-      for (const entry of entries.slice(1)) {
-        entry.hourly.apparent_temperature[10] = -3;
-        entry.hourly.precipitation_probability[11] = 101;
-        entry.hourly.precipitation[11] = -1;
-        entry.hourly.wind_speed_10m[10] = null;
-        entry.hourly.time[12] = null;
-      }
+      entry.hourly.apparent_temperature[10] = -3;
+      entry.hourly.precipitation_probability[11] = 101;
+      entry.hourly.precipitation[11] = -1;
+      entry.hourly.wind_speed_10m[10] = null;
+      entry.hourly.time[12] = null;
     }
-    return Response.json(entries);
+    return Response.json(entry);
   });
-  const initial = await refreshForecasts();
+  const initial = await refreshForecast(point);
   partial = true;
   t.mock.timers.tick(WEATHER_INTERVAL);
-  const next = await refreshForecasts(initial);
-  const view = forecastView(next, [testId]);
+  const next = await refreshForecast(point, initial);
+  const view = forecastView(next);
   assert.ok(view.partial);
   assert.ok(view.stale(Date.now()));
   assert.deepEqual(displayed(view, "2026-12-20", "10:00"), ["-3°C", "11%", "0.11mm/h", "10km/h"]);
-  assert.ok(forecastView(next, ["bethnal_green_gardens"]).stale(Date.now()));
-  const uncached = forecastView(await refreshForecasts(), [testId]);
+  const uncached = forecastView(await refreshForecast(point));
   assert.deepEqual(displayed(uncached, "2026-12-20", "10:00"), ["-3°C", "—", "—", "—"]);
   assert.deepEqual(displayed(uncached, "2026-12-20", "12:00"), Array(4).fill("—"));
 });
 
 test("cached values are matched by timestamp across midnight and invalid units are ignored", async t => {
   let nextDay = false;
-  simulateWeather(t, entries => {
-    for (const location of entries) {
-      if (!nextDay) {
-        location.hourly.apparent_temperature[34] = -4;
-        location.hourly.precipitation[35] = 0.35;
-        location.hourly.wind_speed_10m[34] = 27;
-        continue;
-      }
-      location.hourly.time = location.hourly.time.map(s => s + 86400);
-      location.hourly_units = { apparent_temperature: "°F", precipitation_probability: "%", precipitation: "inch", wind_speed_10m: "mph" };
-      location.hourly.precipitation_probability[11] = 72;
-      location.daily.sunrise[1] = null;
+  simulateWeather(t, entry => {
+    if (!nextDay) {
+      entry.hourly.apparent_temperature[34] = -4;
+      entry.hourly.precipitation[35] = 0.35;
+      entry.hourly.wind_speed_10m[34] = 27;
+    } else {
+      entry.hourly.time = entry.hourly.time.map(s => s + 86400);
+      entry.hourly_units = { apparent_temperature: "°F", precipitation_probability: "%", precipitation: "inch", wind_speed_10m: "mph" };
+      entry.hourly.precipitation_probability[11] = 72;
+      entry.daily.sunrise[1] = null;
     }
-    return Response.json(entries);
+    return Response.json(entry);
   });
-  const initial = await refreshForecasts();
+  const initial = await refreshForecast(point);
   t.mock.timers.tick(86400_000);
   nextDay = true;
-  const snapshot = await refreshForecasts(initial);
-  const view = forecastView(snapshot, [testId]);
+  const snapshot = await refreshForecast(point, initial);
+  const view = forecastView(snapshot);
   assert.ok(view.stale(Date.now()));
   assert.deepEqual(displayed(view, "2026-12-21", "10:00"), ["-4°C", "72%", "0.35mm/h", "27km/h"]);
   assert.equal(view.solar("2026-12-21").sunrise, "08:00");
   assert.deepEqual(displayed(view, "2027-01-03", "10:00"), ["—", "11%", "—", "—"]);
-  snapshot.forecasts[key].start = 1e30;
-  assert.equal(forecastView(snapshot, [testId]).count, 0);
+  snapshot.forecast.start = 1e30;
+  assert.equal(forecastView(snapshot).count, 0);
 });
 
 test("London daylight saving changes use the right instant for each hour", () => {
   for (const [date, expected] of [["2026-03-29", 9], ["2026-10-25", 10]]) {
     const start = Date.parse(date + "T00:00:00Z") / 1000;
     const values = Array.from({ length: 24 }, (_, i) => i);
-    const view = forecastView({ forecasts: { [key]: {
+    const view = forecastView({ forecast: {
       start, temperature: values, rain: values, precipitation: values, wind: values, updatedAt: today,
-    } } }, [testId]);
+    } });
     assert.deepEqual(displayed(view, date, "10:00"), [
       expected + "°C", (expected + 1) + "%", (expected + 1) + "mm/h", expected + "km/h",
     ]);

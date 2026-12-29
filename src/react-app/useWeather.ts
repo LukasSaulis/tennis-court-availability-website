@@ -21,8 +21,10 @@ export function useWeather() {
         if (response.status !== 304) {
           if (!response.ok) throw new Error("Weather cache unavailable");
           const next: WeatherSnapshot = await response.json();
-          if (!Number.isFinite(next?.attemptedAt) || !next.forecasts || typeof next.forecasts !== "object" ||
-              Array.isArray(next.forecasts)) throw new Error("Invalid weather cache");
+          if (!Number.isFinite(next?.attemptedAt) || (next.forecast !== null &&
+              (!next.forecast || typeof next.forecast !== "object" || Array.isArray(next.forecast)))) {
+            throw new Error("Invalid weather cache");
+          }
           if (controller.signal.aborted) return;
           etag = response.headers.get("ETag");
           setSnapshot(next);

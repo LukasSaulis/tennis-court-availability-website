@@ -27,19 +27,9 @@ export const metricLabels = {
 
 const decimal = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2, useGrouping: false });
 
-function endpoint(metric: Metric, value: number) {
-  const colour = weatherColour(metric, value);
+export function weatherValue(metric: Metric, value: unknown) {
+  if (!validReading(metric, value)) return { metric, text: "—", colour: "neutral" };
   const text = metric === "precipitation" ? decimal.format(Math.abs(value)) : String(Math.round(value));
-  return { colour, text };
-}
-
-export function weatherValue(metric: Metric, values: unknown[]) {
-  const readings = values.filter((value): value is number => validReading(metric, value));
-  if (!readings.length) return { metric, text: "—", colour: "neutral", lower: null };
-  const low = endpoint(metric, Math.min(...readings));
-  const high = endpoint(metric, Math.max(...readings));
   const unit = metric === "precipitation" ? "mm/h" : HOURLY_FIELDS[metric].unit;
-  // Keep the existing venue range, collapsing identical rounded endpoints.
-  const lower = low.text !== high.text ? low : null;
-  return { metric, text: high.text + unit, colour: high.colour, lower };
+  return { metric, text: text + unit, colour: weatherColour(metric, value) };
 }

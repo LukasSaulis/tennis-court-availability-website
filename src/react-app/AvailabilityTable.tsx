@@ -39,18 +39,17 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
     return () => window.clearInterval(clock);
   }, []);
   const snapshot = useWeather();
-  const weather = useMemo(() => forecastView(snapshot, venueIds), [snapshot, venueIds]);
+  const weather = useMemo(() => forecastView(snapshot), [snapshot]);
   const { date: today, time: currentTime } = londonTime(now);
   const days = useMemo(() => bookingDays(today, mode), [today, mode]);
   const times = useMemo(() => bookingTimes(data?.slots ?? []), [data?.slots]);
   const { conditions, tableStyle } = useMemo(() => {
-    // Give each metric one track shared by every cell. Long venue ranges
-    // can widen the scrollable table without shrinking individual readings.
+    // Give each metric one track shared by every cell.
     const widths = METRICS.map(() => 1);
     const conditions = times.map(time => days.map(({ date }) => {
       const readings = weather.hour(date, time);
-      readings.forEach(({ lower, text }, i) => {
-        widths[i] = Math.max(widths[i], text.length + (lower ? lower.text.length + 1 : 0));
+      readings.forEach(({ text }, i) => {
+        widths[i] = Math.max(widths[i], text.length);
       });
       return readings;
     }));
@@ -113,10 +112,10 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
                     <td key={key} className={state + (highlights.has(key) ? " favourite" : "")}
                       aria-description={outside ? "Not scanned" : undefined}>
                       <div className="conditions">
-                        {conditions[i][dayIndex].map(({ metric, text, colour, lower }) => (
+                        {conditions[i][dayIndex].map(({ metric, text, colour }) => (
                           <span key={metric} data-colour={colour}
-                            aria-label={`${metricLabels[metric]} ${lower ? lower.text + "–" : ""}${text}`}>
-                            {lower && <span data-colour={lower.colour}>{lower.text}–</span>}{text}
+                            aria-label={`${metricLabels[metric]} ${text}`}>
+                            {text}
                           </span>
                         ))}
                       </div>

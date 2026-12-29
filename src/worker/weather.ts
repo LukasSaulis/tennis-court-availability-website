@@ -1,14 +1,22 @@
-import { locations } from "../locations.ts";
 import { LONDON_TIME_ZONE } from "../london.ts";
 import {
   FORECAST_DAYS, HOURLY_FIELDS, METRICS, WEATHER_INTERVAL, validReading,
   type Forecast, type WeatherSnapshot,
 } from "../weather.ts";
 
-const BATCH_SIZE = 24;
 const TIMEOUT_MS = 15_000;
 const HOURS = FORECAST_DAYS * 24;
 const HOURLY = METRICS.map(metric => HOURLY_FIELDS[metric].name).join(",");
+
+type Point = readonly [number, number];
+type StoredWeather = { location: string; hourly: string; snapshot: WeatherSnapshot };
+
+function configuredPoint(value?: string): Point | undefined {
+  const parts = value?.split(",").map(part => part.trim());
+  if (!parts || parts.length !== 2 || parts.some(part => !part)) return;
+  const [lat, lon] = parts.map(Number);
+  if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return [lat, lon];
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -22,9 +30,9 @@ function reading(value: unknown, low: number, high: number) {
   return typeof value === "number" && value >= low && value <= high ? value : null;
 }
 
-function parseLocation(raw: unknown, key: string, now: number, previous?: Forecast): Forecast | undefined {
+function parseLocation(raw: unknown, point: Point, now: number, previous?: Forecast): Forecast | undefined {
   if (!record(raw) || !record(raw.hourly)) return;
-  const [lat, lon] = locations.get(key)!;
+  const [lat, lon] = point;
   // Open-Meteo returns the centre of a nearby model cell, not the exact input point.
   if (reading(raw.latitude, lat - 0.15, lat + 0.15) === null ||
       reading(raw.longitude, lon - 0.2, lon + 0.2) === null) return;
@@ -82,11 +90,11 @@ function parseLocation(raw: unknown, key: string, now: number, previous?: Foreca
   return forecast;
 }
 
-async function fetchBatch(keys: string[], snapshot: WeatherSnapshot) {
-  const points = keys.map(key => locations.get(key)!);
+export async function refreshForecast(point: Point, previous?: WeatherSnapshot): Promise<WeatherSnapshot> {
+  const attemptedAt = Date.now();
   const params = new URLSearchParams({
-    latitude: points.map(p => p[0]).join(","),
-    longitude: points.map(p => p[1]).join(","),
+    latitude: String(point[0]),
+    longitude: String(point[1]),
     hourly: HOURLY,
     daily: "sunrise,sunset",
     forecast_days: String(FORECAST_DAYS),
@@ -96,60 +104,59 @@ async function fetchBatch(keys: string[], snapshot: WeatherSnapshot) {
     precipitation_unit: "mm",
     wind_speed_unit: "kmh",
   });
-  const response = await fetch("https://api.open-meteo.com/v1/forecast?" + params, {
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`Open-Meteo HTTP ${response.status}`);
-  const body: unknown = await response.json();
-  const list = Array.isArray(body) ? body : [body];
-  // Locations are returned in request order. Never shift a shorter response onto other venues.
-  if (list.length !== keys.length) throw new Error("Incomplete Open-Meteo location list");
-  for (const [i, key] of keys.entries()) {
-    const next = parseLocation(list[i], key, snapshot.attemptedAt, snapshot.forecasts[key]);
-    if (next) {
-      snapshot.forecasts[key] = next;
-      snapshot.updatedAt = snapshot.attemptedAt;
+  let next: Forecast | undefined;
+  try {
+    const response = await fetch("https://api.open-meteo.com/v1/forecast?" + params, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (response.ok) {
+      next = parseLocation(await response.json(), point, attemptedAt, previous?.forecast ?? undefined);
     }
+  } catch {
+    // Keep the last good forecast without logging the provider URL or coordinates.
   }
-}
-
-export async function refreshForecasts(previous?: WeatherSnapshot): Promise<WeatherSnapshot> {
-  const snapshot: WeatherSnapshot = {
-    hourly: HOURLY, attemptedAt: Date.now(), updatedAt: previous?.updatedAt ?? null,
-    forecasts: { ...previous?.forecasts },
+  const forecast = next ?? previous?.forecast ?? null;
+  return {
+    attemptedAt, updatedAt: forecast?.updatedAt ?? null, forecast,
   };
-  const keys = [...locations.keys()];
-  const batches = [];
-  for (let i = 0; i < keys.length; i += BATCH_SIZE) {
-    batches.push(fetchBatch(keys.slice(i, i + BATCH_SIZE), snapshot));
-  }
-  const results = await Promise.allSettled(batches);
-  for (const result of results) {
-    if (result.status === "rejected") console.warn("Weather batch failed", result.reason);
-  }
-  return snapshot;
 }
 
 // One named SQLite Durable Object owns the persisted snapshot across all Worker isolates.
 export class WeatherCache {
   private state: DurableObjectState;
+  private point?: Point;
   private snapshot?: WeatherSnapshot;
   private pending?: Promise<void>;
 
-  constructor(state: DurableObjectState) {
+  constructor(state: DurableObjectState, env: { WEATHER_COORDINATES?: string }) {
     this.state = state;
+    this.point = configuredPoint(env.WEATHER_COORDINATES);
   }
 
   private async refreshIfDue() {
     const storage = this.state.storage;
-    this.snapshot ??= await storage.get<WeatherSnapshot>("snapshot");
     const now = Date.now();
+    if (!this.point) {
+      this.snapshot = { attemptedAt: now, updatedAt: null, forecast: null };
+      return;
+    }
+    const location = this.point.join(",");
+    // Only the private storage record contains the configured point. Never
+    // reuse venue data or readings from a previous point as a fallback.
+    let hourly = HOURLY;
+    if (!this.snapshot) {
+      const saved = await storage.get<StoredWeather>("snapshot");
+      if (saved?.location === location) {
+        this.snapshot = saved.snapshot;
+        hourly = saved.hourly;
+      }
+    }
     const period = now - now % WEATHER_INTERVAL;
     // Upgrade an older query immediately. Keep its valid readings as fallback
     // and record the attempt even on failure so repeated reads can't retry it.
-    if (this.snapshot?.hourly !== HOURLY || this.snapshot.attemptedAt < period) {
-      const next = await refreshForecasts(this.snapshot);
-      await storage.put("snapshot", next);
+    if (!this.snapshot || hourly !== HOURLY || this.snapshot.attemptedAt < period) {
+      const next = await refreshForecast(this.point, this.snapshot);
+      await storage.put("snapshot", { location, hourly: HOURLY, snapshot: next });
       this.snapshot = next;
     }
     // Cron normally moves this alarm forward before it fires. In wrangler dev
@@ -169,7 +176,7 @@ export class WeatherCache {
     const scheduled = request.method === "POST";
     if (!this.snapshot || scheduled || this.pending) await this.sync();
     if (scheduled) return new Response(null, { status: 204 });
-    const etag = `"${HOURLY}-${this.snapshot!.attemptedAt}"`;
+    const etag = `"single-${this.snapshot!.attemptedAt}"`;
     const headers = { "Cache-Control": "no-cache", ETag: etag };
     return request.headers.get("If-None-Match") === etag
       ? new Response(null, { status: 304, headers })
