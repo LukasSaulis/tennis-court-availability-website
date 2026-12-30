@@ -8,15 +8,41 @@
 	text-align: center;
 }
 
-@media (max-width: 600px) {
-	.controls > div { gap: 10px !important; }
-	.controls > div > div,
-	.controls > div > label { flex: 1 1 100%; }
-	.controls > div > div > div:first-child,
-	.controls > div > label { justify-content: space-between; }
-	.controls > div > div > div:first-child > [aria-disabled] {
-		max-width: 55vw;
-	}
+.court-app {
+	display: flex;
+	flex-direction: column;
+	min-height: calc(100vh - 2rem);
+	min-height: calc(100dvh - 2rem);
+	box-sizing: border-box;
+	padding-top: clamp(12px, 1.5vw, 20px);
+	font-family: system-ui, Arial;
+}
+
+/* Share the viewport with the filters, keeping a usable table on short screens. */
+.court-app .availability {
+	display: flex;
+	flex-direction: column;
+	flex: 1 0 auto;
+}
+
+.court-app .grid-scroll {
+	max-height: none;
+	flex: 1 0 clamp(220px, 40dvh, 260px);
+}
+
+/* Keep the calendar usable even when a long venue list also needs page space. */
+.court-app:has(.filters-toggle[aria-expanded="false"]) .grid-scroll {
+	flex-basis: clamp(280px, 52dvh, 580px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.court-app .grid-scroll { transition: flex-basis 180ms ease; }
+}
+
+.matching-venues {
+	margin-top: 15px;
+	text-align: left;
+	font-size: 14px;
 }
 
 .logo {

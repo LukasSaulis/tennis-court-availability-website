@@ -16,65 +16,9 @@ import { readAvailability } from "./readAvailability";
 import { londonTime } from "../london";
 import { AvailabilityTable } from "./AvailabilityTable";
 import { validateGrid } from "./grid";
+import { Filters, type Filter } from "./Filters";
+import type { Option } from "./filterSummary";
 import "./App.css";
-
-const MANUAL_REFRESH_COOLDOWN_MS = 60_000;
-const REFRESH_OPTIONS = [
-  // { label: "5m", ms: 300000 },
-  { label: "15m", ms: 900000 },
-  { label: "30m", ms: 1800000 },
-  { label: "1h", ms: 3600000 },
-];
-
-const uiStyle = {
-  pagePadding: 0,
-  pageMaxWidth: 2000,
-  pageMargin: 0,
-
-  controlsMarginTop: 20,
-  controlsMarginLeft: 0,
-  controlsGap: 20,
-  controlsRowGap: 14,
-  controlsFontSize: 14,
-
-  textFontFamily: "system-ui, Arial",
-  textFontSize: 14,
-  textFontWeight: 500,
-
-  labelFontSize: 14,
-  labelFontWeight: 700,
-
-  selectedVenuesMarginTop: 15,
-  selectedVenuesMarginLeft: 0,
-
-  dropdownTop: 46,
-  dropdownPadding: 10,
-  dropdownMaxHeight: 380,
-  dropdownItemPadding: "8px 8px",
-
-  controlHeight: 36,
-  controlPadding: "0 12px",
-  controlBorderRadius: 10,
-  controlBorder: "1px solid rgba(255,255,255,0.18)",
-  controlBackground: "rgba(22, 33, 53, 1)",
-  controlOutline: "none",
-};
-
-const controlStyle = {
-  width: 130,
-  height: uiStyle.controlHeight,
-  padding: uiStyle.controlPadding,
-  borderRadius: uiStyle.controlBorderRadius,
-  border: uiStyle.controlBorder,
-  background: uiStyle.controlBackground,
-  color: "#f1f5ff",
-  outline: uiStyle.controlOutline,
-  fontFamily: uiStyle.textFontFamily,
-  fontSize: uiStyle.textFontSize,
-  fontWeight: uiStyle.textFontWeight,
-  cursor: "pointer",
-  boxSizing: "border-box" as const,
-};
 
 const scanStyles = {
   success: { color: "#99FF99", label: "Scan successful" },
@@ -111,11 +55,6 @@ type Court = {
   towerHamlets: boolean;
 };
 
-type Option = {
-  value: string;
-  label: string;
-};
-
 function formatUpdatedLondon(ts: string) {
   const instant = Date.parse(ts);
   const { date, time } = londonTime(instant);
@@ -142,287 +81,6 @@ function matchesTravelPrice(bucket: TravelPriceBucket, price: number) {
   if (bucket === "2 - 3") return price >= 2 && price < 3;
   if (bucket === "3 - 4") return price >= 3 && price < 4;
   return price >= 4;
-}
-
-function RefreshButton({ onRefresh }: { onRefresh: () => void }) {
-  const [secondsLeft, setSecondsLeft] = useState(0);
-  const timer = useRef<number | undefined>(undefined);
-
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  function handleClick() {
-    // Lock synchronously, even before React renders the disabled button.
-    if (timer.current !== undefined) return;
-    const deadline = Date.now() + MANUAL_REFRESH_COOLDOWN_MS;
-
-    function updateCountdown() {
-      const remaining = Math.max(0, deadline - Date.now());
-      setSecondsLeft(Math.ceil(remaining / 1000));
-      timer.current = remaining > 0
-        ? window.setTimeout(updateCountdown, Math.min(remaining, 1000))
-        : undefined;
-    }
-
-    updateCountdown();
-    onRefresh();
-  }
-
-  const disabled = secondsLeft > 0;
-  return (
-    <button
-      type="button"
-      onClick={handleClick}
-      disabled={disabled}
-      style={{
-        ...controlStyle,
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.65 : 1,
-        fontVariantNumeric: "tabular-nums",
-      }}
-    >
-      {disabled ? `Refresh (${secondsLeft}s)` : "Refresh"}
-    </button>
-  );
-}
-
-function MultiSelectDropdown({
-  title,
-  options,
-  selectedValues,
-  setSelectedValues,
-  onSelectAll = () => setSelectedValues(options.map((option) => option.value)),
-  searchable = false,
-  width = 140,
-  showOnlyButton = false,
-  listMultipleSelections = false,
-}: {
-  title: string;
-  options: Option[];
-  selectedValues: string[];
-  setSelectedValues: (values: string[]) => void;
-  onSelectAll?: () => void;
-  searchable?: boolean;
-  width?: number;
-  showOnlyButton?: boolean;
-  listMultipleSelections?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const ref = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      if (!open) return;
-      const target = e.target as Node;
-      if (ref.current && !ref.current.contains(target)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [open]);
-
-  useEffect(() => {
-    setSearch("");
-  }, [options]);
-
-  const filteredOptions = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((o) => o.label.toLowerCase().includes(q));
-  }, [options, search]);
-
-  const summary = useMemo(() => {
-    if (options.length === 0) return "No matching venues";
-    if (selectedValues.length === options.length) return "All";
-    if (selectedValues.length > 1 && !listMultipleSelections) return "Multiple";
-    const selectedLabels = options.filter((o) => selectedValues.includes(o.value)).map((o) => o.label);
-
-    if (selectedLabels.length <= 2) return selectedLabels.join(", ");
-    return `${selectedLabels[0]}, ${selectedLabels[1]} + ${selectedLabels.length - 2} more`;
-  }, [options, selectedValues, listMultipleSelections]);
-
-  return (
-    <div ref={ref} style={{ position: "relative", maxWidth: "100%" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <b>{title}:</b>
-        <div
-          onClick={() => options.length > 0 && setOpen((v) => !v)}
-          aria-disabled={options.length === 0}
-          style={{
-            width,
-            height: uiStyle.controlHeight,
-            padding: uiStyle.controlPadding,
-            borderRadius: uiStyle.controlBorderRadius,
-            border: uiStyle.controlBorder,
-            background: uiStyle.controlBackground,
-            color: "#f1f5ff",
-            outline: uiStyle.controlOutline,
-            fontFamily: uiStyle.textFontFamily,
-            fontSize: uiStyle.textFontSize,
-            fontWeight: uiStyle.textFontWeight,
-            cursor: options.length ? "pointer" : "not-allowed",
-            userSelect: "none",
-            display: "flex",
-            justifyContent: "flex-start",
-            alignItems: "center",
-            gap: 10,
-            boxSizing: "border-box",
-          }}
-        >
-          <div
-            style={{
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              flex: 1,
-              textAlign: "left",
-            }}
-          >
-            {summary}
-          </div>
-          <div style={{ opacity: 0.8, flexShrink: 0, marginLeft: "auto" }}>▾</div>
-        </div>
-      </div>
-
-      {open && options.length > 0 && (
-        <div
-          style={{
-            position: "absolute",
-            top: uiStyle.dropdownTop,
-            left: 0,
-            zIndex: 30,
-            width: Math.max(width, 260),
-            maxWidth: "calc(100vw - 32px)",
-            color: "#f1f5ff",
-            background: "rgba(15, 25, 45, 0.98)",
-            border: "1px solid rgba(255,255,255,0.18)",
-            borderRadius: 12,
-            overflow: "hidden",
-            boxShadow: "0 10px 30px rgba(0,0,0,0.4)",
-            boxSizing: "border-box",
-          }}
-        >
-          <div
-            style={{
-              padding: uiStyle.dropdownPadding,
-              borderBottom: "1px solid rgba(255,255,255,0.10)",
-              display: "flex",
-              gap: 8,
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            {searchable ? (
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={`Search ${title.toLowerCase()}...`}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: uiStyle.controlHeight,
-                  padding: uiStyle.controlPadding,
-                  borderRadius: uiStyle.controlBorderRadius,
-                  border: uiStyle.controlBorder,
-                  background: uiStyle.controlBackground,
-                  color: "inherit",
-                  outline: uiStyle.controlOutline,
-                  fontFamily: uiStyle.textFontFamily,
-                  fontSize: uiStyle.textFontSize,
-                  fontWeight: uiStyle.textFontWeight,
-                  boxSizing: "border-box",
-                }}
-              />
-            ) : (
-              <div style={{ fontSize: uiStyle.labelFontSize, fontWeight: uiStyle.labelFontWeight }}>{title}</div>
-            )}
-
-            <button
-              type="button"
-              onClick={onSelectAll}
-              style={{
-                height: uiStyle.controlHeight,
-                padding: "0 10px",
-                borderRadius: uiStyle.controlBorderRadius,
-                border: uiStyle.controlBorder,
-                background: uiStyle.controlBackground,
-                color: "inherit",
-                cursor: "pointer",
-              }}
-            >
-              All
-            </button>
-          </div>
-
-          <div
-            style={{
-              maxHeight: uiStyle.dropdownMaxHeight,
-              overflowY: "auto",
-              padding: uiStyle.dropdownPadding,
-            }}
-          >
-            {filteredOptions.map((o) => {
-              const checked = selectedValues.includes(o.value);
-              const lastChecked = checked && selectedValues.length === 1;
-              return (
-                <div
-                  key={o.value}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    borderRadius: 10,
-                    background: checked ? "rgba(0, 160, 140, 0.18)" : "transparent",
-                  }}
-                >
-                  <label
-                    title={lastChecked ? "Select another option before unchecking this one." : undefined}
-                    style={{
-                      flex: 1,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: uiStyle.dropdownItemPadding,
-                      cursor: lastChecked ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={lastChecked}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setSelectedValues([...selectedValues, o.value]);
-                        } else if (!lastChecked) {
-                          setSelectedValues(selectedValues.filter((v) => v !== o.value));
-                        }
-                      }}
-                      style={{ width: 16, height: 16, flexShrink: 0 }}
-                    />
-                    <span style={{ opacity: 0.95 }}>{o.label}</span>
-                  </label>
-                  {showOnlyButton && !lastChecked && (
-                    <button
-                      type="button"
-                      aria-label={`Select only ${o.label}`}
-                      onClick={() => setSelectedValues([o.value])}
-                      style={{
-                        padding: "4px 8px",
-                        border: uiStyle.controlBorder,
-                        background: uiStyle.controlBackground,
-                        color: "inherit",
-                        fontSize: 12,
-                      }}
-                    >
-                      Only
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 const COURTS: Court[] = [
@@ -663,6 +321,7 @@ export default function App() {
   const [appliedVenueIds, setAppliedVenueIds] = useState<string[]>(matchingVenueIds);
   const [scanStatuses, setScanStatuses] = useState<Record<string, ScanStatus>>({});
 
+  const [refreshMs, setRefreshMs] = useState(1_800_000);
   const refreshSelectRef = useRef<HTMLSelectElement>(null);
   const hasFetchedInitiallyRef = useRef(false);
   const gridRequestRef = useRef<AbortController | null>(null);
@@ -724,10 +383,14 @@ export default function App() {
       hasFetchedInitiallyRef.current = true;
       void fetchGrid(readSettings());
     }
+  }, [fetchGrid]);
 
+  // Listen on the persistent toolbar. A change from System Settings also
+  // updates that select before the scheduler reads the new interval.
+  useEffect(() => {
     const select = refreshSelectRef.current;
     if (select) return startAutoRefresh(select, readSettings, fetchGrid);
-  }, [fetchGrid]);
+  }, [fetchGrid, refreshMs]);
 
   const updated = useMemo(() => {
     if (!data?.generated_at) return "—";
@@ -832,159 +495,38 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeSlotDialog]);
 
+  const courtFilters: Filter[] = [
+    {
+      title: "Venues", options: venueOptions, selectedValues: selectedVenueIds, setSelectedValues: setManualVenueIds,
+      onSelectAll: () => setManualVenueIds(null), searchable: true, showOnlyButton: true, listMultipleSelections: true,
+    },
+    { title: "Indoors", options: indoorsOptions, selectedValues: selectedIndoors, setSelectedValues: setSelectedIndoors },
+    { title: "Floodlights", options: floodlightsOptions, selectedValues: selectedFloodlights, setSelectedValues: setSelectedFloodlights },
+    { title: "Court Quality", options: courtQualityOptions, selectedValues: selectedCourtQualities, setSelectedValues: setSelectedCourtQualities },
+    { title: "Free Courts", options: freeOptions, selectedValues: selectedFree, setSelectedValues: setSelectedFree },
+    { title: "Tower Hamlets", options: towerHamletsOptions, selectedValues: selectedTowerHamlets, setSelectedValues: setSelectedTowerHamlets },
+  ];
+  const travelFilters: Filter[] = [
+    { title: "Travel Distance", options: travelDistanceOptions, selectedValues: selectedTravelDistances, setSelectedValues: setSelectedTravelDistances },
+    { title: "Travel Difficulty", options: travelDifficultyOptions, selectedValues: selectedTravelDifficulties, setSelectedValues: setSelectedTravelDifficulties },
+    { title: "Travel Price (£)", options: travelPriceOptions, selectedValues: selectedTravelPrices, setSelectedValues: setSelectedTravelPrices },
+  ];
+
   return (
-    <div
-      style={{
-        padding: uiStyle.pagePadding,
-        maxWidth: uiStyle.pageMaxWidth,
-        margin: uiStyle.pageMargin,
-        fontFamily: uiStyle.textFontFamily,
-      }}
-    >
-      <div
-        className="controls"
-        style={{
-          marginTop: uiStyle.controlsMarginTop,
-          marginLeft: uiStyle.controlsMarginLeft,
-          display: "flex",
-          flexDirection: "column",
-          gap: uiStyle.controlsRowGap,
-          fontSize: uiStyle.controlsFontSize,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            gap: uiStyle.controlsGap,
-            flexWrap: "wrap",
-            alignItems: "center",
-          }}
-        >
-          <MultiSelectDropdown
-            title="Indoors"
-            options={indoorsOptions}
-            selectedValues={selectedIndoors}
-            setSelectedValues={setSelectedIndoors}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Floodlights"
-            options={floodlightsOptions}
-            selectedValues={selectedFloodlights}
-            setSelectedValues={setSelectedFloodlights}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Travel Distance"
-            options={travelDistanceOptions}
-            selectedValues={selectedTravelDistances}
-            setSelectedValues={setSelectedTravelDistances}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Travel Difficulty"
-            options={travelDifficultyOptions}
-            selectedValues={selectedTravelDifficulties}
-            setSelectedValues={setSelectedTravelDifficulties}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Travel Price (£)"
-            options={travelPriceOptions}
-            selectedValues={selectedTravelPrices}
-            setSelectedValues={setSelectedTravelPrices}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Free"
-            options={freeOptions}
-            selectedValues={selectedFree}
-            setSelectedValues={setSelectedFree}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Court Quality"
-            options={courtQualityOptions}
-            selectedValues={selectedCourtQualities}
-            setSelectedValues={setSelectedCourtQualities}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Tower Hamlets"
-            options={towerHamletsOptions}
-            selectedValues={selectedTowerHamlets}
-            setSelectedValues={setSelectedTowerHamlets}
-            width={130}
-          />
-
-          <MultiSelectDropdown
-            title="Venues"
-            options={venueOptions}
-            selectedValues={selectedVenueIds}
-            setSelectedValues={setManualVenueIds}
-            onSelectAll={() => setManualVenueIds(null)}
-            searchable
-            showOnlyButton
-            listMultipleSelections
-            width={330}
-          />
-
-          <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <b>Mode:</b>
-            <select
-              value={mode}
-              onChange={(event) => setMode(event.target.value as Mode)}
-              aria-description="Working limits weekday starts to 6pm or later. Vacation includes all times on the next refresh."
-              style={controlStyle}
-            >
-              <option value="working">Working</option>
-              <option value="vacation">Vacation</option>
-            </select>
-          </label>
-
-          <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <b>Test:</b>
-            <select
-              value={test ? "yes" : "no"}
-              onChange={(event) => changeTest(event.target.value === "yes")}
-              aria-description="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm."
-              style={controlStyle}
-            >
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </select>
-          </label>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <b>Auto-refresh:</b>
-            <select
-              ref={refreshSelectRef}
-              defaultValue={1_800_000}
-              style={controlStyle}
-            >
-              {REFRESH_OPTIONS.map((o) => (
-                <option key={o.ms} value={o.ms} style={{ background: "#0b1220" }}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <RefreshButton onRefresh={() => void fetchGrid(settings)} />
-
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <b>Last Refresh:</b> {updated}
-          </div>
-
-        </div>
-      </div>
+    <div className="court-app">
+      <Filters
+        courtFilters={courtFilters}
+        travelFilters={travelFilters}
+        mode={mode}
+        setMode={setMode}
+        test={test}
+        changeTest={changeTest}
+        refreshMs={refreshMs}
+        setRefreshMs={setRefreshMs}
+        refreshSelectRef={refreshSelectRef}
+        updated={updated}
+        onRefresh={() => void fetchGrid(settings)}
+      />
 
       <AvailabilityTable
         mode={scanMode}
@@ -1107,15 +649,7 @@ export default function App() {
         </div>
       )}
 
-      <div
-        className="matching-venues"
-        style={{
-          marginTop: uiStyle.selectedVenuesMarginTop,
-          marginLeft: uiStyle.selectedVenuesMarginLeft,
-          textAlign: "left",
-          fontSize: uiStyle.textFontSize,
-        }}
-      >
+      <div className="matching-venues">
         <b>Matching venues ({matchingCourts.length}):</b>{" "}
         {matchingCourts.length ? matchingCourts.map((court, index) => {
           const scan = scanStyles[scanStatuses[court.id]];
