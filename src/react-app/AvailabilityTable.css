@@ -20,7 +20,8 @@
   --weather-orange: #a64900;
   --weather-red: #bb203e;
   --weather-purple: #7729ba;
-  --reading-font: 500 11px/1.4 Consolas, "Liberation Mono", monospace;
+  --reading-font: 600 clamp(11px, 0.77vw, 13px)/1.4 Bahnschrift, "Segoe UI", system-ui, sans-serif;
+  --reading-inset: clamp(5px, 2vw - 28px, 10px);
   --time-width: 66px;
   --table-min: 1250px;
   margin: 24px 0 0;
@@ -64,11 +65,15 @@
   border-radius: 12px;
   background: var(--surface);
 }
-.grid-scroll table {
+.grid-scroll table, .conditions {
   font: var(--reading-font);
+  font-variant-numeric: tabular-nums;
+}
+.grid-scroll table {
   width: 100%;
-  /* Reserve two 5px insets, three 5px gaps and a border per day. */
-  min-width: max(var(--table-min), calc(var(--time-width) + 1px + var(--day-count) * (var(--reading-width) + 26px)));
+  /* Allow for both insets, three 6px gaps and a border per day. */
+  --day-min: calc(var(--reading-width) + 2 * var(--reading-inset) + 19px);
+  min-width: max(var(--table-min), calc(var(--time-width) + 1px + var(--day-count) * var(--day-min)));
   border-spacing: 0;
   table-layout: fixed;
   text-align: center;
@@ -105,17 +110,16 @@
 .conditions {
   display: grid;
   grid-template-columns: var(--reading-tracks);
-  font: var(--reading-font);
+  justify-items: center;
   position: absolute;
   top: 6px;
-  left: 5px;
-  right: 5px;
+  inset-inline: var(--reading-inset);
   justify-content: space-between;
   white-space: nowrap;
   pointer-events: none;
 }
-.conditions > :first-child { text-align: left; }
-.conditions > :last-child { text-align: right; }
+.conditions > :first-child { justify-self: start; }
+.conditions > :last-child { justify-self: end; }
 .conditions [data-colour="neutral"] { color: var(--muted); }
 .conditions [data-colour="light-blue"] { color: var(--weather-light-blue); }
 .conditions [data-colour="blue"] { color: var(--weather-blue); }

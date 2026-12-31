@@ -2,9 +2,9 @@
 	width: 100%;
 	min-width: 0;
 	box-sizing: border-box;
-	max-width: 1400px;
+	max-width: 1920px;
 	margin: 0 auto;
-	padding: 0 clamp(12px, 3vw, 40px) 2rem;
+	padding: 0 clamp(10px, 1.25vw, 24px) 2rem;
 	text-align: center;
 }
 
