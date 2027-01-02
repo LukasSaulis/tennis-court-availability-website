@@ -32,7 +32,9 @@ Check Worker logs for `Courtside sync completed`. To inspect the stored data, us
 
 ## Calendar and weather
 
-The calendar always shows today through seven days ahead, from 08:00 to 22:00 inclusive in London. The time column follows today's sunrise and sunset. Weather remains visible outside the selected court scan window. Test mode is on by default and scans only St Johns Park two days ahead from 10:00 to 20:00. With Test off, the default filters select all Tower Hamlets venues. Working mode scans weekdays from 18:00 and the full weekend. A venue must explicitly confirm that all its courts are booked for a slot to count as booked. A missing time, a restricted session or a failed scan leaves availability unknown unless another venue has an opening.
+The calendar always shows today through seven days ahead, from 08:00 to 22:00 inclusive in London. The time column follows today's sunrise and sunset. Weather remains visible outside the selected court scan window. Test mode is on by default and scans only St Johns Park two days ahead from 10:00 to 20:00. With Test off, the default filters select all Tower Hamlets venues. Working mode scans weekdays from 18:00 and the full weekend.
+
+The number in a cell counts venues with a confirmed opening. For Tower Hamlets, only parks listing that start time count towards “Booked”. This lets evening slots show as booked even when some parks have already closed. Unlisted starts and incomplete results show weather only unless a venue confirms an opening.
 
 All venues share a single forecast, including sunrise and sunset. Set `WEATHER_COORDINATES` to a comma-separated latitude and longitude in decimal degrees. For local development, add a line such as `WEATHER_COORDINATES="51.5074,-0.1278"` to the git-ignored `.dev.vars` file in the project root. For deployment, set the same name as a [Cloudflare Worker secret](https://developers.cloudflare.com/workers/configuration/secrets/). The Worker sends the coordinates to Open-Meteo and excludes them from the browser response. Missing or invalid coordinates leave readings blank (—).
 

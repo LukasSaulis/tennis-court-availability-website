@@ -16,11 +16,6 @@ type Props = {
   openSlot: (date: string, time: string, count: number) => void;
 };
 
-const labels = {
-  loading: "Loading…", failed: "Unknown",
-  unknown: "Unknown", booked: "Booked", available: "Available",
-};
-
 function SolarIcon({ sunrise }: { sunrise: boolean }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -97,8 +92,8 @@ export function AvailabilityTable({ days, venueIds, data, loading, error, openSl
                   const slot = slots.get(key);
                   const outside = !includesStartTime(window, time);
                   const state = outside ? "outside" : loading ? "loading"
-                    : slot?.count ? "available" : error || failedDates.has(date) ? "failed"
-                    : slot?.status === "booked" ? "booked" : "unknown";
+                    : slot?.count ? "available"
+                    : slot?.status === "booked" && !error && !failedDates.has(date) ? "booked" : "empty";
                   return (
                     <td key={key} className={state + (state === "available" && highlights.has(key) ? " favourite" : "")}
                       aria-description={outside ? "Not scanned" : undefined}>
@@ -116,8 +111,8 @@ export function AvailabilityTable({ days, venueIds, data, loading, error, openSl
                           <b>{slot.count > 9 ? "10+" : slot.count}</b>
                           {slot.count === 1 ? "venue" : "venues"}
                         </button>
-                      ) : state !== "outside" && (
-                        <span className="cell-label">{labels[state]}</span>
+                      ) : (state === "booked" || state === "loading") && (
+                        <span className="cell-label">{state === "booked" ? "Booked" : "Loading…"}</span>
                       )}
                     </td>
                   );

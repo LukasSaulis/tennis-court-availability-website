@@ -159,7 +159,37 @@ test("reports each venue before the grid and distinguishes booked from failed", 
   assert.deepEqual(grid.venue_slots, []);
 });
 
-test("booked requires complete evidence across courts and venues", async (t) => {
+test("Working evenings count only the Tower Hamlets parks listing each start", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-02T11:59:40Z") });
+  const tuesday = ["2027-01-05"];
+  const venues = {
+    bethnal_green_gardens: { courtCount: 4, slots: [] },
+    king_edward_memorial_park: { courtCount: 2, slots: [] },
+    poplar_recreation_ground: { courtCount: 2, slots: [] },
+    ropemakers_fields: { courtCount: 2, slots: [] },
+    st_johns_park: { courtCount: 2, slots: [
+      ...oneCourt(tuesday, ["17:00", "18:00", "19:00", "20:00"], "booked"),
+      ...oneCourt(tuesday, ["18:00", "19:00"], "booked").map(s => ({ ...s, court: "Court 2" })),
+      ...oneCourt(tuesday, ["20:00"]).map(s => ({ ...s, court: "Court 2" })),
+    ] },
+    victoria_park: { courtCount: 4, slots: [] },
+    wapping_gardens: { courtCount: 1, slots: oneCourt(tuesday, ["18:00", "20:00"], "booked") },
+  };
+  const env = cachedCourts(t, venues);
+  const ids = Object.keys(venues);
+  const response = await scan(ids.join(","), 8, AVAILABILITY_STREAM, "working", env);
+  const grid = validateGrid(await readAvailability(response, () => {}), ids);
+  assert.equal(env.fetch.mock.callCount(), 1);
+  assert.ok(ids.every(id => grid.venue_scan_status[id] === "success"));
+  assert.deepEqual(grid.slots.map(s => [s.date, s.time, s.status, s.count]), [
+    ["2027-01-05", "18:00", "booked", 0],
+    ["2027-01-05", "19:00", "booked", 0],
+    ["2027-01-05", "20:00", "available", 1],
+  ]);
+  assert.deepEqual(grid.venue_slots.map(s => s.venue_id), ["st_johns_park"]);
+});
+
+test("booked requires complete evidence from listed courts and other providers", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T08:00Z") });
   const slots = oneCourt(["2026-12-20"], ["18:00", "19:00"], "booked");
   const env = cachedCourts(t, { wapping_gardens: { courtCount: 1, slots }, st_johns_park: { courtCount: 2, slots } });

@@ -413,8 +413,10 @@ async function scanAvailability(
   });
   const scrapeResults = results.flat();
 
-  // A zero at one venue cannot establish that all the others are booked.
-  const byTime = new Map<string, AvailabilitySlot & { booked: number }>();
+  // Courtside publishes a schedule per park. Only parks offering a start
+  // participate in it. Other providers may omit sold-out times entirely.
+  const otherVenueCount = venues.filter(venue => !venue.towerHamlets).length;
+  const byTime = new Map<string, AvailabilitySlot & { booked: number; expected: number }>();
   const venueSlots: SlotDetail[] = [];
   const failedDates = new Set<string>();
   // A multi-venue scan can finish in a later hour than it started.
@@ -427,7 +429,8 @@ async function scanAvailability(
     for (const [time, rows] of groupSlotsByTime(result.slots)) {
       if (!includesStartTime(window, time)) continue;
       const key = result.date + "|" + time;
-      const cell = byTime.get(key) ?? { date: result.date, time, count: 0, booked: 0 };
+      const cell = byTime.get(key) ?? { date: result.date, time, count: 0, booked: 0, expected: otherVenueCount };
+      if (venue.towerHamlets) cell.expected++;
       byTime.set(key, cell);
       if (rows.some(s => s.status === "available")) {
         if (!result.failed) cell.count++;
@@ -439,9 +442,10 @@ async function scanAvailability(
       }
     }
   }
-  const slots: AvailabilitySlot[] = Array.from(byTime.values(), ({ booked, ...slot }) => ({
+  const slots: AvailabilitySlot[] = Array.from(byTime.values(), ({ booked, expected, ...slot }) => ({
     ...slot,
-    status: slot.count > 0 ? "available" : booked === venues.length ? "booked" : "unknown",
+    status: slot.count > 0 ? "available"
+      : !failedDates.has(slot.date) && booked === expected ? "booked" : "unknown",
   }));
   slots.sort((a, b) => compareHHMM(a.time, b.time) || a.date.localeCompare(b.date));
 
