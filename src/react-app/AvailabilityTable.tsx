@@ -59,8 +59,7 @@ export function AvailabilityTable({ days, venueIds, data, loading, error, openSl
   const hasFailures = venueIds.some(id => data?.venue_scan_status[id] === "failed");
   const failedDates = new Set(data?.failed_dates ?? (hasFailures ? days.map(d => d.date) : []));
   const scanStatus = !venueIds.length ? "No matching venues" : loading ? "Scanning courts…"
-    : error || hasFailures ? null
-    : !data ? "Waiting for refresh" : "Court availability";
+    : !data && !error && !hasFailures ? "Waiting for refresh" : null;
   const { sunrise, sunset } = weather.solar(today);
 
   return (
