@@ -122,6 +122,7 @@ test("ClubSpark starts stay aligned to their booking intervals across the cutoff
 });
 
 test("weekday slot details before 18:00 skip snapshot reads only in Working mode", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T08:00Z") });
   const slots = oneCourt(["2026-12-13", "2026-12-14"], ["17:59", "18:00"]);
   const env = cachedCourts(t, { st_johns_park: { courtCount: 2, slots } });
   async function details(date, time, mode) {
@@ -175,16 +176,88 @@ test("booked requires complete evidence across courts and venues", async (t) => 
   assert.deepEqual(incomplete.slots.map(s => s.status), ["unknown", "unknown"]);
 });
 
+test("at 11:21 the grid and all venues start at noon today and retain earlier times tomorrow", async (t) => {
+  const now = Date.parse("2027-01-02T11:21:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const dates = ["2027-01-02", "2027-01-03"];
+  const times = ["11:00", "11:30", "11:45", "12:00", "12:30"];
+  const slots = oneCourt(dates, times);
+  const env = cachedCourts(t, { st_johns_park: { courtCount: 1, slots } });
+  const Sessions = [{ Category: 0, StartTime: 11 * 60, EndTime: 13 * 60, Interval: 30 }];
+  const upstream = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ Resources: [{ Name: "Court 1", Days: [{ Sessions }] }] }));
+  const ids = "west_ham_park,st_johns_park";
+  const details = async (date, time) => (await worker.fetch(new Request(
+    `https://test.local/api/slot-details?test=no&venues=${ids}&date=${date}&time=${time}`
+  ), env)).json();
+  assert.deepEqual((await details("2027-01-01", "18:00")).venues, []);
+  assert.deepEqual((await details(dates[0], "11:45")).venues, []);
+  assert.equal(env.fetch.mock.callCount(), 0);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await details(dates[0], "12:00")).venues.length, 2);
+
+  const days = bookingDays(now, "working");
+  assert.equal(days[0].window.startTime, "12:00");
+  assert.equal(days[1].window.startTime, "00:00");
+  const grid = await readAvailability(await scan(ids, 2, AVAILABILITY_STREAM, "working", env), () => {});
+  assert.deepEqual(grid.slots.filter(s => s.date === dates[0]).map(s => [s.time, s.count]),
+    [["12:00", 2], ["12:30", 2]]);
+  assert.deepEqual(grid.slots.filter(s => s.date === dates[1]).map(s => s.time), times);
+  assert.ok(grid.venue_slots.every(s => s.date !== dates[0] || s.time >= "12:00"));
+});
+
+test("the London cutoff advances during a scan, including in British Summer Time", async (t) => {
+  const now = Date.parse("2027-07-05T17:59:59Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  assert.equal(bookingDays(now, "working")[0].window.startTime, "19:00");
+  t.mock.method(globalThis, "fetch", async () => {
+    t.mock.timers.tick(1000);
+    return new Response("19:00 - 20:00\n1 space available\n20:00 - 21:00\n1 space available");
+  });
+  const grid = await (await scan("islington_tennis_centre_indoors")).json();
+  assert.equal(bookingDays(Date.now(), "working")[0].window.startTime, "20:00");
+  assert.deepEqual(grid.slots.map(s => s.time), ["20:00"]);
+  assert.deepEqual(grid.venue_slots.map(s => s.time), ["20:00"]);
+});
+
+test("slot details that expire while awaiting the provider are discarded", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-02T11:59:59Z") });
+  const slots = oneCourt(["2027-01-02"], ["12:00"]);
+  const env = cachedCourts(t, { st_johns_park: { courtCount: 1, slots } });
+  const response = worker.fetch(new Request(
+    "https://test.local/api/slot-details?test=no&venues=st_johns_park&date=2027-01-02&time=12:00"
+  ), env);
+  t.mock.timers.tick(1000);
+  assert.deepEqual((await (await response).json()).venues, []);
+  assert.equal(env.fetch.mock.callCount(), 1);
+});
+
+test("after 23:00 today stays on the calendar without any availability requests", async (t) => {
+  const now = Date.parse("2027-01-02T23:21:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const env = cachedCourts(t, {});
+  const upstream = t.mock.method(globalThis, "fetch", assert.fail);
+  const grid = await (await scan("west_ham_park,st_johns_park", 1, undefined, "vacation", env)).json();
+  assert.deepEqual(grid.slots, []);
+  assert.equal(env.fetch.mock.callCount(), 0);
+  assert.equal(upstream.mock.callCount(), 0);
+  const days = bookingDays(now, "vacation");
+  assert.equal(days[0].date, "2027-01-02");
+  assert.equal(days[0].window, null);
+  assert.equal(days[1].window.startTime, "00:00");
+});
+
 test("all modes show eight London dates and 08:00 through 22:00, independently of the scan window", () => {
   const today = "2026-12-30";
-  const days = bookingDays(today, "working");
+  const now = Date.parse(today + "T09:00Z");
+  const days = bookingDays(now, "working");
   assert.equal(days.length, 8);
   assert.equal(days[0].date, today);
   assert.equal(days.at(-1).date, "2027-01-06");
   assert.equal(days[0].window.startTime, "18:00");
   assert.equal(days[3].window.startTime, "00:00");
-  const vacation = bookingDays(today, "vacation");
-  const trial = bookingDays(today, "test");
+  const vacation = bookingDays(now, "vacation");
+  const trial = bookingDays(now, "test");
   for (const calendar of [trial, vacation]) {
     assert.deepEqual(calendar.map(d => d.date), days.map(d => d.date));
   }
@@ -209,7 +282,7 @@ test("sunlight follows the minute of each transition across rows and in both the
 
 test("the calendar preserves fractional starts and rejects malformed and unconfirmed slots", () => {
   const today = "2026-12-30";
-  const days = bookingDays(today, "working");
+  const days = bookingDays(Date.parse(today + "T09:00Z"), "working");
   const slot = { date: today, time: "18:30", count: 1, status: "available" };
   const result = {
     generated_at: today + "T09:00:00Z", days, venue_scan_status: { st_johns_park: "success" },
@@ -224,6 +297,7 @@ test("the calendar preserves fractional starts and rejects malformed and unconfi
 });
 
 test("one failed date marks a scan incomplete while keeping slots from successful dates", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-02T09:00Z") });
   t.mock.method(console, "warn", () => {});
   let firstUrl;
   const upstream = t.mock.method(globalThis, "fetch", async (url) => {
@@ -242,6 +316,7 @@ test("one failed date marks a scan incomplete while keeping slots from successfu
 });
 
 test("a recovered retry is successful even when the booking window excludes later dates", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-02T09:00Z") });
   let attempts = 0;
   t.mock.method(globalThis, "fetch", async () => {
     if (++attempts === 1) return new Response("broken page");
@@ -254,6 +329,7 @@ test("a recovered retry is successful even when the booking window excludes late
 });
 
 test("an invalid ClubSpark payload is a failed scan even with HTTP 200", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-02T09:00Z") });
   t.mock.method(console, "warn", () => {});
   t.mock.method(globalThis, "fetch", async () => Response.json({ error: "Unavailable" }));
   const grid = await (await scan("west_ham_park")).json();
@@ -262,7 +338,7 @@ test("an invalid ClubSpark payload is a failed scan even with HTTP 200", async (
 
 test("stale cached availability is preserved but the failed rescan is reported", async (t) => {
   t.mock.method(console, "warn", () => {});
-  const now = Date.now();
+  const now = Date.parse("2027-01-02T09:00Z");
   const clock = t.mock.method(Date, "now", () => now);
   const upstream = t.mock.method(globalThis, "fetch", async () => new Response("18:00 - 19:00\n1 space available"));
   const first = await (await scan("britannia_leisure_centre")).json();

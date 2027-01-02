@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { includesStartTime, type GridResponse, type ScanMode } from "../availability";
-import { londonTime } from "../london";
+import { useMemo, type CSSProperties } from "react";
+import { includesStartTime, type GridResponse } from "../availability";
 import { METRICS } from "../weather";
 import { forecastView } from "./forecast";
 import { metricLabels } from "./weatherValues";
-import { bookingDays, bookingTimes, sunlightStyle } from "./grid";
+import { type bookingDays, bookingTimes, sunlightStyle } from "./grid";
 import { useWeather } from "./useWeather";
 import "./AvailabilityTable.css";
 
 type Props = {
-  mode: ScanMode;
+  days: ReturnType<typeof bookingDays>;
   venueIds: string[];
   data: GridResponse | null;
   loading: boolean;
@@ -18,7 +17,7 @@ type Props = {
 };
 
 const labels = {
-  past: "Past", loading: "Loading…", failed: "Unknown",
+  loading: "Loading…", failed: "Unknown",
   unknown: "Unknown", booked: "Booked", available: "Available",
 };
 
@@ -32,16 +31,10 @@ function SolarIcon({ sunrise }: { sunrise: boolean }) {
   );
 }
 
-export function AvailabilityTable({ mode, venueIds, data, loading, error, openSlot }: Props) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const clock = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(clock);
-  }, []);
+export function AvailabilityTable({ days, venueIds, data, loading, error, openSlot }: Props) {
   const snapshot = useWeather();
   const weather = useMemo(() => forecastView(snapshot), [snapshot]);
-  const { date: today, time: currentTime } = londonTime(now);
-  const days = useMemo(() => bookingDays(today, mode), [today, mode]);
+  const today = days[0].date;
   const times = useMemo(() => bookingTimes(data?.slots ?? []), [data?.slots]);
   const { conditions, tableStyle } = useMemo(() => {
     // Give each metric one track shared by every cell.
@@ -103,13 +96,12 @@ export function AvailabilityTable({ mode, venueIds, data, loading, error, openSl
                 {days.map(({ date, label, window }, dayIndex) => {
                   const key = date + time;
                   const slot = slots.get(key);
-                  const outside = !window || !includesStartTime(window, time);
-                  const past = date === today && time < currentTime;
-                  const state = outside ? "outside" : past ? "past" : loading ? "loading"
+                  const outside = !includesStartTime(window, time);
+                  const state = outside ? "outside" : loading ? "loading"
                     : slot?.count ? "available" : error || failedDates.has(date) ? "failed"
                     : slot?.status === "booked" ? "booked" : "unknown";
                   return (
-                    <td key={key} className={state + (highlights.has(key) ? " favourite" : "")}
+                    <td key={key} className={state + (state === "available" && highlights.has(key) ? " favourite" : "")}
                       aria-description={outside ? "Not scanned" : undefined}>
                       <div className="conditions">
                         {conditions[i][dayIndex].map(({ metric, text, colour }) => (

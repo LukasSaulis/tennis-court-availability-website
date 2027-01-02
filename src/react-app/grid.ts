@@ -1,14 +1,14 @@
 import {
-  BOOKING_DAYS, TEST_SCAN, slotWindow,
+  BOOKING_DAYS, slotWindow,
   type AvailabilitySlot, type GridResponse, type ScanMode, type ScanStatus,
 } from "../availability.ts";
-import { addDaysToISO, calendarDays } from "../london.ts";
+import { calendarDays, londonTime } from "../london.ts";
 
-export function bookingDays(today: string, mode: ScanMode) {
-  const testDate = addDaysToISO(today, TEST_SCAN.daysAhead);
-  return calendarDays(today, BOOKING_DAYS).map(day => ({
+export function bookingDays(now: number, mode: ScanMode) {
+  const london = londonTime(now);
+  return calendarDays(london.date, BOOKING_DAYS).map(day => ({
     ...day,
-    window: mode === "test" && day.date !== testDate ? null : slotWindow(day.date, mode),
+    window: slotWindow(day.date, mode, london),
   }));
 }
 

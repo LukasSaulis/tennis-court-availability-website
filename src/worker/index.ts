@@ -17,7 +17,7 @@ import {
   type SlotWindow,
   type VenueScan,
 } from "../availability.ts";
-import { addDaysToISO, calendarDays, getTodayISOInLondon, londonTime } from "../london.ts";
+import { calendarDays, getTodayISOInLondon, londonTime } from "../london.ts";
 import type { CourtsideSnapshot, CourtSlot } from "./courtside.ts";
 export { CourtsideCache } from "./courtside.ts";
 export { WeatherCache } from "./weather.ts";
@@ -316,19 +316,19 @@ export default {
           );
         }
 
-        const window = slotWindow(dateISO, mode);
+        const window = slotWindow(dateISO, mode, londonTime(Date.now()));
         const readDay = dayReader(env, dateISO, dateISO);
-        const wrongDate = test && dateISO !== addDaysToISO(getTodayISOInLondon(), TEST_SCAN.daysAhead);
-        const scrapeResults = wrongDate || !includesStartTime(window, time)
+        const scrapeResults = !window || !includesStartTime(window, time)
           ? []
           : await mapWithConcurrency(validVenues, SCRAPE_CONCURRENCY, (venue) =>
               readDay(venue, dateISO, window)
             );
 
-        const venues: SlotDetail[] = scrapeResults
+        const stillEligible = includesStartTime(slotWindow(dateISO, mode, londonTime(Date.now())), time);
+        const venues: SlotDetail[] = stillEligible ? scrapeResults
           .filter((result) => !result.failed)
           .map(result => venueDetail(result, time, result.slots))
-          .filter((venue) => venue.count > 0);
+          .filter((venue) => venue.count > 0) : [];
 
         const payload: SlotDetailsResponse = {
           generated_at: new Date().toISOString(),
@@ -394,13 +394,15 @@ async function scanAvailability(
   onVenue?: (result: VenueScan) => void,
   signal?: AbortSignal
 ): Promise<GridResponse> {
-  const scanDays = days.map(({ date }) => ({ date, window: slotWindow(date, mode) }));
+  const started = londonTime(Date.now());
+  const scanDays = days.map(({ date }) => ({ date, window: slotWindow(date, mode, started) }));
   const readDay = dayReader(env, days[0].date, days[days.length - 1].date);
   const statuses: Record<string, ScanStatus> = {};
   const results = await mapWithConcurrency(venues, SCRAPE_CONCURRENCY, async (venue) => {
     const scans: VenueDayScan[] = [];
     for (const day of scanDays) {
       signal?.throwIfAborted();
+      if (!day.window) continue;
       scans.push(await readDay(venue, day.date, day.window));
     }
 
@@ -415,10 +417,15 @@ async function scanAvailability(
   const byTime = new Map<string, AvailabilitySlot & { booked: number }>();
   const venueSlots: SlotDetail[] = [];
   const failedDates = new Set<string>();
+  // A multi-venue scan can finish in a later hour than it started.
+  const finished = londonTime(Date.now());
   for (const result of scrapeResults) {
+    const window = slotWindow(result.date, mode, finished);
+    if (!window) continue;
     if (result.failed) failedDates.add(result.date);
     const venue = VENUES[result.venue];
     for (const [time, rows] of groupSlotsByTime(result.slots)) {
+      if (!includesStartTime(window, time)) continue;
       const key = result.date + "|" + time;
       const cell = byTime.get(key) ?? { date: result.date, time, count: 0, booked: 0 };
       byTime.set(key, cell);
@@ -736,12 +743,7 @@ function inferGuestAdvanceBookingDaysFromHtml(html: string): number | null {
 function parseClubSparkResponse(data: ClubSparkResponse, courtPrefix: string, dateISO: string, window: SlotWindow): Slot[] {
   const slots: Slot[] = [];
   const escapedPrefix = courtPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const todayISO = getTodayISOInLondon();
-  const earliestMinute = Math.max(
-    timeToMinutes(window.startTime),
-    dateISO === todayISO ? timeToMinutes(londonTime(Date.now()).time) + 1 : 0
-  );
-
+  const earliestMinute = timeToMinutes(window.startTime);
   const latestMinute = timeToMinutes(window.endTime);
   let matchedCourt = false;
   for (const resource of data.Resources) {

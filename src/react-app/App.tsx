@@ -4,6 +4,7 @@ import {
   BOOKING_DAYS,
   DEFAULT_MODE,
   TEST_SCAN,
+  includesStartTime,
   type GridResponse,
   type Mode,
   type ScanMode,
@@ -15,7 +16,7 @@ import { startAutoRefresh } from "./autoRefresh";
 import { readAvailability } from "./readAvailability";
 import { londonTime } from "../london";
 import { AvailabilityTable } from "./AvailabilityTable";
-import { validateGrid } from "./grid";
+import { bookingDays, validateGrid } from "./grid";
 import { Filters, type Filter } from "./Filters";
 import type { Option } from "./filterSummary";
 import "./App.css";
@@ -247,7 +248,7 @@ export default function App() {
   const [data, setData] = useState<GridResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeSlotDialog, setActiveSlotDialog] = useState<ActiveSlotDialog>(null);
+  const [selectedSlot, setSelectedSlot] = useState<ActiveSlotDialog>(null);
   const [slotDetails, setSlotDetails] = useState<SlotDetail[]>([]);
   const [slotDetailsLoading, setSlotDetailsLoading] = useState(false);
   const slotDetailsCache = useRef<Map<string, SlotDetail[]>>(new Map());
@@ -266,6 +267,27 @@ export default function App() {
   const [mode, setMode] = useState<Mode>(DEFAULT_MODE);
   const [test, setTest] = useState(true);
   const scanMode = test ? "test" : mode;
+  const [now, setNow] = useState(Date.now);
+  const days = useMemo(() => bookingDays(now, scanMode), [now, scanMode]);
+  const activeSlotDialog = selectedSlot && days.some(day =>
+    day.date === selectedSlot.date && includesStartTime(day.window, selectedSlot.time)) ? selectedSlot : null;
+
+  // Expire slots on the hour even between scans, and catch up when a sleeping tab resumes.
+  useEffect(() => {
+    let timer: number;
+    function syncClock() {
+      const current = Date.now();
+      setNow(current);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(syncClock, 3_600_000 - current % 3_600_000);
+    }
+    syncClock();
+    document.addEventListener("visibilitychange", syncClock);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", syncClock);
+    };
+  }, []);
 
   const courtsMatchingNonVenueFilters = useMemo(() => {
     return COURTS.filter((court) => {
@@ -334,7 +356,7 @@ export default function App() {
     setData(null);
     setError(null);
     setScanStatuses({});
-    setActiveSlotDialog(null);
+    setSelectedSlot(null);
     slotDetailsCache.current.clear();
   }
 
@@ -433,7 +455,7 @@ export default function App() {
         return;
       }
 
-      setActiveSlotDialog({ date, time, title: formatSlotDialogTitle(date, time) });
+      setSelectedSlot({ date, time, title: formatSlotDialogTitle(date, time) });
 
       const cacheKey = `${appliedVenueIds.join(",")}|${date}|${time}`;
       const cached = slotDetailsCache.current.get(cacheKey);
@@ -466,13 +488,13 @@ export default function App() {
         });
 
         if (!sortedVenues.length) {
-          setActiveSlotDialog(null);
+          setSelectedSlot(null);
           return;
         }
         slotDetailsCache.current.set(cacheKey, sortedVenues);
         setSlotDetails(sortedVenues);
       } catch {
-        if (!signal?.aborted) setActiveSlotDialog(null);
+        if (!signal?.aborted) setSelectedSlot(null);
       } finally {
         setSlotDetailsLoading(false);
       }
@@ -487,7 +509,7 @@ export default function App() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setActiveSlotDialog(null);
+        setSelectedSlot(null);
       }
     };
 
@@ -529,7 +551,7 @@ export default function App() {
       />
 
       <AvailabilityTable
-        mode={scanMode}
+        days={days}
         venueIds={matchingVenueIds}
         data={sameVenues ? data : null}
         error={sameVenues ? error : null}
@@ -539,7 +561,7 @@ export default function App() {
 
       {activeSlotDialog && (
         <div
-          onClick={() => setActiveSlotDialog(null)}
+          onClick={() => setSelectedSlot(null)}
           style={{
             position: "fixed",
             inset: 0,
@@ -577,7 +599,7 @@ export default function App() {
             >
               <div style={{ fontSize: 17, fontWeight: 600 }}>{activeSlotDialog.title}</div>
               <button
-                onClick={() => setActiveSlotDialog(null)}
+                onClick={() => setSelectedSlot(null)}
                 style={{
                   width: 32,
                   height: 32,
@@ -663,13 +685,6 @@ export default function App() {
             </Fragment>
           );
         }) : "No venues match these filters."}
-        {matchingCourts.some(court => court.towerHamlets) && (
-          <small className="courtside-credit">
-            Tower Hamlets availability adapted from{" "}
-            <a href="https://api.premiertennis.co.uk/openactive">Courtside Hubs CIC</a>
-            {" · "}<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
-          </small>
-        )}
       </div>
     </div>
   );
