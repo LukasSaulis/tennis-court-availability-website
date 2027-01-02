@@ -39,6 +39,7 @@ export type AvailabilitySlot = {
 export type SlotDetail = AvailabilitySlot & {
   venue_id: string;
   booking_url: string;
+  courts?: { court: string; endDate: string; endTime: string; price: number | null }[];
   stale?: boolean;
 };
 

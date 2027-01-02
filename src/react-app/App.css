@@ -45,6 +45,9 @@
 	font-size: 14px;
 }
 
+.courtside-credit { display: block; margin-top: 4px; color: #b3c4d8; }
+.courtside-credit a { color: inherit; text-decoration: underline; }
+
 .logo {
 	height: 6em;
 	padding: 1.5em;

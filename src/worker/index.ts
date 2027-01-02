@@ -18,12 +18,15 @@ import {
   type VenueScan,
 } from "../availability.ts";
 import { addDaysToISO, calendarDays, getTodayISOInLondon, londonTime } from "../london.ts";
+import type { CourtsideSnapshot, CourtSlot } from "./courtside.ts";
+export { CourtsideCache } from "./courtside.ts";
 export { WeatherCache } from "./weather.ts";
 
 type VenueDayScan = {
   venue: string;
   date: string;
   slots: Slot[];
+  courtCount?: number;
   failed?: boolean;
 };
 
@@ -38,9 +41,9 @@ type VenueConfig = {
   id: string;
   path: string;
   towerHamlets: boolean;
-  courtNum: number;
+  courtNum?: number;
   courtPrefix: string;
-  courtTime: string;
+  courtTime?: string;
 };
 
 const SCRAPE_CONCURRENCY = 1;
@@ -58,13 +61,13 @@ const CLUBSPARK_GUEST_BOOKING_WINDOW_OVERRIDES: Record<string, number> = {
 };
 
 const VENUES: Record<string, VenueConfig> = {
-  st_johns_park: { id: "st_johns_park", path: "st-johns-park", towerHamlets: true, courtNum: 2, courtPrefix: "Court", courtTime: "1h" },
-  bethnal_green_gardens: { id: "bethnal_green_gardens", path: "bethnal-green-gardens", towerHamlets: true, courtNum: 4, courtPrefix: "Tennis court", courtTime: "1h" },
-  poplar_recreation_ground: { id: "poplar_recreation_ground", path: "poplar-rec-ground", towerHamlets: true, courtNum: 2, courtPrefix: "Court", courtTime: "1h" },
-  ropemakers_fields: { id: "ropemakers_fields", path: "ropemakers-field", towerHamlets: true, courtNum: 2, courtPrefix: "Court", courtTime: "1h" },
-  king_edward_memorial_park: { id: "king_edward_memorial_park", path: "king-edward-memorial-park", towerHamlets: true, courtNum: 2, courtPrefix: "Court", courtTime: "1h" },
-  wapping_gardens: { id: "wapping_gardens", path: "wapping-gardens", towerHamlets: true, courtNum: 1, courtPrefix: "Court", courtTime: "1h" },
-  victoria_park: { id: "victoria_park", path: "victoria-park", towerHamlets: true, courtNum: 4, courtPrefix: "Court", courtTime: "1h" },
+  st_johns_park: { id: "st_johns_park", path: "st-johns-park", towerHamlets: true, courtPrefix: "Court" },
+  bethnal_green_gardens: { id: "bethnal_green_gardens", path: "bethnal-green-gardens", towerHamlets: true, courtPrefix: "Tennis court" },
+  poplar_recreation_ground: { id: "poplar_recreation_ground", path: "poplar-rec-ground", towerHamlets: true, courtPrefix: "Court" },
+  ropemakers_fields: { id: "ropemakers_fields", path: "ropemakers-field", towerHamlets: true, courtPrefix: "Court" },
+  king_edward_memorial_park: { id: "king_edward_memorial_park", path: "king-edward-memorial-park", towerHamlets: true, courtPrefix: "Court" },
+  wapping_gardens: { id: "wapping_gardens", path: "wapping-gardens", towerHamlets: true, courtPrefix: "Court" },
+  victoria_park: { id: "victoria_park", path: "victoria-park", towerHamlets: true, courtPrefix: "Court" },
   alperton_sports_ground: { id: "alperton_sports_ground", path: "https://clubspark.lta.org.uk/AlpertonSportsGround/Booking/BookByDate#?date=2026-03-31&role=guest", towerHamlets: false, courtNum: 5, courtPrefix: "Court", courtTime: "1h" },
   altash_gardens: { id: "altash_gardens", path: "https://clubspark.lta.org.uk/altash-gardens/Booking/BookByDate#?date=2026-03-31&role=guest", towerHamlets: false, courtNum: 4, courtPrefix: "Court", courtTime: "1h" },
   archbishops_park: { id: "archbishops_park", path: "https://clubspark.lta.org.uk/ArchbishopsParkLambethNorth/Booking/BookByDate#?date=2026-03-31&role=guest", towerHamlets: false, courtNum: 2, courtPrefix: "Court", courtTime: "1h" },
@@ -171,8 +174,60 @@ function weatherCache(env: Env) {
   return env.WEATHER.get(env.WEATHER.idFromName("london"));
 }
 
+function courtsideCache(env: Env) {
+  return env.COURTSIDE.get(env.COURTSIDE.idFromName("tower-hamlets"));
+}
+
+async function readCourtside(env: Env, from: string, to: string): Promise<CourtsideSnapshot> {
+  try {
+    const params = new URLSearchParams({ from, to });
+    const response = await courtsideCache(env).fetch("https://courtside/snapshot?" + params);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return await response.json<CourtsideSnapshot>();
+  } catch (error) {
+    console.warn("Courtside snapshot unavailable", error);
+    return { syncedAt: null, venues: {} };
+  }
+}
+
+// One lazy, consistent local read covers every Tower Hamlets venue and day in
+// this request. Regular providers retain their existing per-day retry path.
+function dayReader(env: Env, from: string, to: string) {
+  let snapshot: Promise<CourtsideSnapshot> | undefined;
+  return async (venue: VenueConfig, date: string, window: SlotWindow): Promise<VenueDayScan> => {
+    if (!venue.towerHamlets) return scrapeVenueForDateWithRetry(venue, date, window);
+    snapshot ??= readCourtside(env, from, to);
+    const source = (await snapshot).venues[venue.id];
+    return {
+      venue: venue.id, date, failed: !source, courtCount: source?.courtCount,
+      slots: source?.slots.filter(slot => slot.date === date && includesStartTime(window, slot.time)) ?? [],
+    };
+  };
+}
+
+function venueDetail(result: VenueDayScan, time: string, rows: Slot[]): SlotDetail {
+  const venue = VENUES[result.venue];
+  const available = rows.filter(slot => slot.time === time && slot.status === "available");
+  const detail: SlotDetail = {
+    venue_id: venue.id, date: result.date, time, count: available.length,
+    booking_url: buildVenueUrl(venue, result.date),
+    ...(result.failed ? { stale: true } : {}),
+  };
+  if (venue.towerHamlets) {
+    detail.courts = (available as CourtSlot[]).map(({ court, endDate, endTime, price }) =>
+      ({ court, endDate, endTime, price }));
+  }
+  return detail;
+}
+
 export default {
-  async scheduled(_event: ScheduledController, env: Env) {
+  async scheduled(event: ScheduledController, env: Env) {
+    // The local Vite scheduler sends an event without a cron expression.
+    if (event.cron !== "*/30 * * * *" && env.COURTSIDE) {
+      const armed = await courtsideCache(env).fetch("https://courtside/arm", { method: "POST" });
+      if (!armed.ok) throw new Error("Courtside alarm setup failed: " + armed.status);
+    }
+    if (event.cron === "*/3 * * * *") return;
     const response = await weatherCache(env).fetch("https://weather/refresh", { method: "POST" });
     if (!response.ok) throw new Error(`Weather refresh failed: ${response.status}`);
   },
@@ -204,6 +259,17 @@ export default {
         return json({ error: `Unknown venue: ${venueId}` }, 400);
       }
 
+      if (venue.towerHamlets) {
+        const snapshot = await readCourtside(env, dateISO, dateISO);
+        const site = snapshot.venues[venue.id];
+        const slots = site?.slots ?? [];
+        return json({
+          venue: venue.id, date: dateISO, source: "Courtside Hubs CIC OpenActive",
+          syncedAt: snapshot.syncedAt, courtCount: site?.courtCount, parsedSlotCount: slots.length,
+          availableAt0900: slots.filter(s => s.time === "09:00" && s.status === "available").length,
+          slots,
+        }, site ? 200 : 503, { "Cache-Control": "no-store" });
+      }
       const upstreamUrl = buildVenueUrl(venue, dateISO);
       const upstreamRes = await fetch(upstreamUrl, {
         headers: {
@@ -251,25 +317,17 @@ export default {
         }
 
         const window = slotWindow(dateISO, mode);
+        const readDay = dayReader(env, dateISO, dateISO);
         const wrongDate = test && dateISO !== addDaysToISO(getTodayISOInLondon(), TEST_SCAN.daysAhead);
         const scrapeResults = wrongDate || !includesStartTime(window, time)
           ? []
           : await mapWithConcurrency(validVenues, SCRAPE_CONCURRENCY, (venue) =>
-              scrapeVenueForDateWithRetry(venue, dateISO, window)
+              readDay(venue, dateISO, window)
             );
 
         const venues: SlotDetail[] = scrapeResults
           .filter((result) => !result.failed)
-          .map((result) => {
-            const count = result.slots.filter((slot) => slot.time === time && slot.status === "available").length;
-            return {
-              venue_id: result.venue,
-              date: dateISO,
-              time,
-              count,
-              booking_url: buildVenueUrl(VENUES[result.venue], dateISO),
-            };
-          })
+          .map(result => venueDetail(result, time, result.slots))
           .filter((venue) => venue.count > 0);
 
         const payload: SlotDetailsResponse = {
@@ -308,10 +366,10 @@ export default {
         const dayList = calendarDays(todayISO, days, offset);
 
         if (request.headers.get("Accept")?.includes(AVAILABILITY_STREAM)) {
-          return streamAvailability(validVenues, dayList, mode);
+          return streamAvailability(env, validVenues, dayList, mode);
         }
 
-        const payload = await scanAvailability(validVenues, dayList, mode);
+        const payload = await scanAvailability(env, validVenues, dayList, mode);
         return json(payload, 200, {
           "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
         });
@@ -329,6 +387,7 @@ export default {
 };
 
 async function scanAvailability(
+  env: Env,
   venues: VenueConfig[],
   days: Day[],
   mode: ScanMode,
@@ -336,12 +395,13 @@ async function scanAvailability(
   signal?: AbortSignal
 ): Promise<GridResponse> {
   const scanDays = days.map(({ date }) => ({ date, window: slotWindow(date, mode) }));
+  const readDay = dayReader(env, days[0].date, days[days.length - 1].date);
   const statuses: Record<string, ScanStatus> = {};
   const results = await mapWithConcurrency(venues, SCRAPE_CONCURRENCY, async (venue) => {
     const scans: VenueDayScan[] = [];
     for (const day of scanDays) {
       signal?.throwIfAborted();
-      scans.push(await scrapeVenueForDateWithRetry(venue, day.date, day.window));
+      scans.push(await readDay(venue, day.date, day.window));
     }
 
     const status = scans.some((scan) => scan.failed) ? "failed" : "success";
@@ -362,17 +422,12 @@ async function scanAvailability(
       const key = result.date + "|" + time;
       const cell = byTime.get(key) ?? { date: result.date, time, count: 0, booked: 0 };
       byTime.set(key, cell);
-      const count = rows.filter(s => s.status === "available").length;
-      if (count > 0) {
+      if (rows.some(s => s.status === "available")) {
         if (!result.failed) cell.count++;
-        venueSlots.push({
-          venue_id: result.venue, date: result.date, time, count,
-          booking_url: buildVenueUrl(venue, result.date),
-          ...(result.failed ? { stale: true } : {}),
-        });
+        venueSlots.push(venueDetail(result, time, rows));
       } else if (!result.failed && rows.every(s => s.status === "booked") &&
           (detectScraperType(venue) === "better_bookings" ||
-           new Set(rows.map(s => s.court)).size >= venue.courtNum)) {
+           new Set(rows.map(s => s.court)).size >= (result.courtCount ?? venue.courtNum ?? Infinity))) {
         cell.booked++;
       }
     }
@@ -393,7 +448,7 @@ async function scanAvailability(
   };
 }
 
-function streamAvailability(venues: VenueConfig[], days: Day[], mode: ScanMode): Response {
+function streamAvailability(env: Env, venues: VenueConfig[], days: Day[], mode: ScanMode): Response {
   const encoder = new TextEncoder();
   const abort = new AbortController();
   const body = new ReadableStream<Uint8Array>({
@@ -402,7 +457,7 @@ function streamAvailability(venues: VenueConfig[], days: Day[], mode: ScanMode):
         abort.signal.throwIfAborted();
         controller.enqueue(encoder.encode(JSON.stringify(message) + "\n"));
       };
-      const grid = await scanAvailability(venues, days, mode, send, abort.signal);
+      const grid = await scanAvailability(env, venues, days, mode, send, abort.signal);
       send({ type: "grid", grid });
       controller.close();
     },
@@ -831,37 +886,7 @@ async function scrapeVenueForDate(venue: VenueConfig, dateISO: string, window: S
     return await scrapeGladstoneCalendarVenue(venue, dateISO);
   }
 
-  if (scraperType === "unsupported") {
-    return { venue: venue.id, date: dateISO, slots: [], failed: true };
-  }
-
-  // Tower Hamlets HTML scraping
-  const url = buildVenueUrl(venue, dateISO);
-
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Upstream fetch failed for ${dateISO}: HTTP ${res.status}`);
-  }
-
-  const html = await res.text();
-  const slots = normalizeSlotsForVenue(venue, parseSlotsFromHTML(html, venue.courtPrefix));
-
-  if (slots.length === 0) {
-    throw new Error(`No slot rows parsed for ${venue.id} on ${dateISO}`);
-  }
-
-  return {
-    venue: venue.id,
-    date: dateISO,
-    slots,
-  };
+  return { venue: venue.id, date: dateISO, slots: [], failed: true };
 }
 
 async function scrapeVenueForDateWithRetry(

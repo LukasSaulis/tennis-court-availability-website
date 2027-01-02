@@ -5,15 +5,19 @@ import { readAvailability } from "../src/react-app/readAvailability.ts";
 import { bookingDays, bookingTimes, sunlightStyle, validateGrid } from "../src/react-app/grid.ts";
 import worker from "../src/worker/index.ts";
 
-function scan(venues, days = 1, accept = "application/json", mode) {
+function scan(venues, days = 1, accept = "application/json", mode, env) {
   const url = new URL(`https://test.local/api/availability?test=no&venues=${venues}&days=${days}`);
   if (mode) url.searchParams.set("mode", mode);
-  return worker.fetch(new Request(url, { headers: { Accept: accept } }));
+  return worker.fetch(new Request(url, { headers: { Accept: accept } }), env);
 }
 
-function courtPage(status, times = ["6pm"]) {
-  return new Response(times.map((time) => `<tr><th class="time">${time}</th>
-    <td><span class="button ${status}">Court 1<span class="price"></span></span></td></tr>`).join(""));
+function cachedCourts(t, venues) {
+  const fetch = t.mock.fn(async () => Response.json({ syncedAt: Date.now(), venues }));
+  return { COURTSIDE: { idFromName: id => id, get: () => ({ fetch }) }, fetch };
+}
+
+function oneCourt(dates, times, status = "available") {
+  return dates.flatMap(date => times.map(time => ({ date, time, status, court: "Court 1", price: 5 })));
 }
 
 function mockBarleyLane(t) {
@@ -77,9 +81,11 @@ test("Test slot details are restricted to the same venue, date and inclusive sta
 test("Working defaults to 18:00 on London weekdays and keeps the entire weekend", async (t) => {
   // Thursday in UTC, Friday in London.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-07-02T23:30:00Z") });
-  t.mock.method(globalThis, "fetch", async () => courtPage("available", ["9am", "5:59pm", "6pm", "8pm"]));
-  const grid = await readAvailability(await scan("st_johns_park", 4, AVAILABILITY_STREAM), () => {});
   const dates = ["2026-07-03", "2026-07-04", "2026-07-05", "2026-07-06"];
+  const slots = oneCourt(dates, ["09:00", "17:59", "18:00", "20:00"]);
+  const env = cachedCourts(t, { st_johns_park: { courtCount: 2, slots } });
+  const grid = await readAvailability(await scan("st_johns_park", 4, AVAILABILITY_STREAM, undefined, env), () => {});
+  assert.equal(env.fetch.mock.callCount(), 1);
   assert.deepEqual(grid.days.map((day) => day.date), dates);
   for (const [index, date] of dates.entries()) {
     const times = index === 1 || index === 2 ? ["09:00", "17:59", "18:00", "20:00"] : ["18:00", "20:00"];
@@ -115,41 +121,37 @@ test("ClubSpark starts stay aligned to their booking intervals across the cutoff
   assert.deepEqual(vacation.slots.map((slot) => slot.time), ["17:30", "17:45", "18:00", "18:30", "18:45"]);
 });
 
-test("weekday slot details before 18:00 skip upstream requests only in Working mode", async (t) => {
-  const upstream = t.mock.method(globalThis, "fetch", async () => courtPage("available", ["5:59pm", "6pm"]));
+test("weekday slot details before 18:00 skip snapshot reads only in Working mode", async (t) => {
+  const slots = oneCourt(["2026-12-13", "2026-12-14"], ["17:59", "18:00"]);
+  const env = cachedCourts(t, { st_johns_park: { courtCount: 2, slots } });
   async function details(date, time, mode) {
     const request = new Request(`https://test.local/api/slot-details?test=no&venues=st_johns_park&date=${date}&time=${time}&mode=${mode}`);
-    const result = await (await worker.fetch(request)).json();
+    const result = await (await worker.fetch(request, env)).json();
     return result.venues.length;
   }
   assert.equal(await details("2026-12-14", "17:59", "working"), 0);
-  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal(env.fetch.mock.callCount(), 0);
   assert.equal(await details("2026-12-14", "18:00", "working"), 1);
   assert.equal(await details("2026-12-14", "17:59", "vacation"), 1);
   assert.equal(await details("2026-12-13", "17:59", "working"), 1);
-  assert.equal(upstream.mock.callCount(), 3);
+  assert.equal(env.fetch.mock.callCount(), 3);
 });
 
 test("reports each venue before the grid and distinguishes booked from failed", { timeout: 3000 }, async (t) => {
-  t.mock.method(console, "warn", () => {});
-  const second = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", async (url) => {
-    if (url.includes("wapping-gardens")) return courtPage("booked");
-    await second.promise;
-    return new Response("Service unavailable", { status: 503 });
-  });
-
-  const response = await scan("wapping_gardens,st_johns_park", 1, AVAILABILITY_STREAM);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T08:00Z") });
+  const slots = oneCourt(["2026-12-20"], ["18:00"], "booked");
+  const env = cachedCourts(t, { wapping_gardens: { courtCount: 1, slots } });
+  const response = await scan("wapping_gardens,st_johns_park", 1, AVAILABILITY_STREAM, undefined, env);
   const updates = [];
   const grid = await readAvailability(response, (update) => {
     updates.push(update);
-    second.resolve();
   });
   assert.deepEqual(updates, [
     { type: "venue", venue_id: "wapping_gardens", status: "success" },
     { type: "venue", venue_id: "st_johns_park", status: "failed" },
   ]);
   assert.deepEqual(grid.venue_scan_status, { wapping_gardens: "success", st_johns_park: "failed" });
+  assert.equal(env.fetch.mock.callCount(), 1);
   assert.equal(grid.slots[0].count, 0);
   assert.equal(grid.slots[0].status, "unknown");
   assert.deepEqual(grid.failed_dates, [grid.days[0].date]);
@@ -158,15 +160,18 @@ test("reports each venue before the grid and distinguishes booked from failed", 
 
 test("booked requires complete evidence across courts and venues", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T08:00Z") });
-  t.mock.method(globalThis, "fetch", async (url) => url.includes("islington")
-    ? new Response("17:00 - 18:00\n18:00 - 19:00\nFully booked\n19:00 - 20:00")
-    : courtPage("booked", ["6pm", "7pm"]));
+  const slots = oneCourt(["2026-12-20"], ["18:00", "19:00"], "booked");
+  const env = cachedCourts(t, { wapping_gardens: { courtCount: 1, slots }, st_johns_park: { courtCount: 2, slots } });
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.match(url, /islington/);
+    return new Response("17:00 - 18:00\n18:00 - 19:00\nFully booked\n19:00 - 20:00");
+  });
   const ids = ["wapping_gardens", "islington_tennis_centre_outdoors"];
-  const grid = await (await scan(ids.join(","))).json();
+  const grid = await (await scan(ids.join(","), 1, undefined, undefined, env)).json();
   assert.deepEqual(grid.slots.map(s => [s.time, s.status]), [["18:00", "booked"], ["19:00", "unknown"]]);
   assert.deepEqual(validateGrid(grid, ids).slots, grid.slots);
   // The same one-court response cannot confirm a two-court venue.
-  const incomplete = await (await scan("st_johns_park")).json();
+  const incomplete = await (await scan("st_johns_park", 1, undefined, undefined, env)).json();
   assert.deepEqual(incomplete.slots.map(s => s.status), ["unknown", "unknown"]);
 });
 
@@ -224,15 +229,16 @@ test("one failed date marks a scan incomplete while keeping slots from successfu
   const upstream = t.mock.method(globalThis, "fetch", async (url) => {
     firstUrl ??= url;
     if (url === firstUrl) throw new Error("Network error");
-    return courtPage("available");
+    const Sessions = [{ Category: 0, StartTime: 18 * 60, EndTime: 19 * 60, Interval: 60 }];
+    return Response.json({ Resources: [{ Name: "Court 1", Days: [{ Sessions }] }] });
   });
 
-  const grid = await (await scan("st_johns_park", 2)).json();
+  const grid = await (await scan("west_ham_park", 2)).json();
   assert.equal(upstream.mock.callCount(), 4);
-  assert.equal(grid.venue_scan_status.st_johns_park, "failed");
+  assert.equal(grid.venue_scan_status.west_ham_park, "failed");
   assert.equal(grid.venue_slots.length, 1);
   assert.equal(grid.venue_slots[0].date, grid.days[1].date);
-  assert.deepEqual(validateGrid(grid, ["st_johns_park"]).slots, grid.slots);
+  assert.deepEqual(validateGrid(grid, ["west_ham_park"]).slots, grid.slots);
 });
 
 test("a recovered retry is successful even when the booking window excludes later dates", async (t) => {

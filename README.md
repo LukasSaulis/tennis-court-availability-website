@@ -4,13 +4,27 @@
 
 The creator is [Lukas Saulis](https://www.instagram.com/lukas.saulis/) — a finance bro and high-level tennis player based in London. If you're playing ITF tournaments in Europe or looking for a hitting partner in London, reach out on Instagram.
 
-This is a website that helps you find and book available tennis courts across 98 venues in London. It scrapes ClubSpark booking pages in real time and displays the results in a filterable availability grid.
+This website helps you find and book available tennis courts across 98 venues in London. It combines provider scans and synchronised OpenActive data in a filterable availability grid.
 
 ## Stack
 
 - **React + Vite** — frontend UI
 - **Hono** — API routing
-- **Cloudflare Workers** — serverless backend that scrapes and aggregates ClubSpark availability
+- **Cloudflare Workers** — serverless backend that collects and aggregates court availability
+
+## Tower Hamlets
+
+The seven Tower Hamlets venues use [Courtside Hubs CIC Sessions and Facilities](https://api.premiertennis.co.uk/openactive), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The Worker filters the directory to tennis courts, excludes padel, converts times to London time and groups available courts by venue and start time. Booking links still open the provider's website. The integration never books a court.
+
+Deploy through the existing production branch, or run `npm run build` followed by `npm run deploy` from an authenticated checkout. Keep both migrations in `wrangler.json`. Migration `v2` adds the SQLite-backed `COURTSIDE` binding alongside the existing weather cache. No Courtside API key or separate database setup is required.
+
+The three-minute cron arms one `CourtsideCache` Durable Object named `tower-hamlets`. Its alarm starts the first import and then runs at 55 seconds past each interval boundary. Set `COURTSIDE_INTERVAL_MINUTES` to a positive whole number in `wrangler.json` to change the interval. The cron is a watchdog and leaves the alarm deadline intact. The existing half-hour weather schedule is independent. Vite starts the alarm through its local scheduled handler. For standalone Wrangler development, invoke `/cdn-cgi/handler/scheduled?cron=*/3+*+*+*+*` on the local server once to start it.
+
+The initial import can take several minutes. Each page commits staged changes in `pending` and its exact next URL in the object's `sync` record together. Subsequent runs follow both saved cursors. Only after both feeds have reached an empty page with an unchanged cursor does the Worker publish `slots`, mappings and the last successful timestamp together. Interrupted runs resume at their checkpoints. Until the first publication the grid has no confirmed Tower Hamlets data. Later failures preserve the previous snapshot, with expired slots excluded. The Worker honours Retry-After and backs off on errors.
+
+For exceptional recovery, change `COURTSIDE_RESYNC` to a new unique string and redeploy. Leave that value in place. Changing it again requests another full import. A rejected cursor can trigger one automatic rebuild. A newly added court can trigger a slot feed rebuild to include earlier records for that court.
+
+Check Worker logs for `Courtside sync completed`. To inspect the stored data, use `/api/debug-scrape?venue=st_johns_park&date=YYYY-MM-DD` with a London date. The response includes the last successful sync time in Unix milliseconds, court numbers, start and end times, availability and base GBP prices. Both the regular and manual dashboard refresh read the latest published data without contacting Courtside. Set Test to No to use your own venue selection.
 
 ## Calendar and weather
 

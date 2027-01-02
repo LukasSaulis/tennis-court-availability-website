@@ -8,11 +8,18 @@
 		"enabled": true
 	},
 	"upload_source_maps": true,
-	"triggers": { "crons": ["*/30 * * * *"] },
+	"vars": { "COURTSIDE_INTERVAL_MINUTES": "3", "COURTSIDE_RESYNC": "1" },
+	"triggers": { "crons": ["*/30 * * * *", "*/3 * * * *"] },
 	"durable_objects": {
-		"bindings": [{ "name": "WEATHER", "class_name": "WeatherCache" }]
+		"bindings": [
+			{ "name": "WEATHER", "class_name": "WeatherCache" },
+			{ "name": "COURTSIDE", "class_name": "CourtsideCache" }
+		]
 	},
-	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["WeatherCache"] }],
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["WeatherCache"] },
+		{ "tag": "v2", "new_sqlite_classes": ["CourtsideCache"] }
+	],
 	"assets": {
 		"directory": "./dist/client",
 		"not_found_handling": "single-page-application"

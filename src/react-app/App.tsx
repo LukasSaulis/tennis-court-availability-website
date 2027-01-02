@@ -663,6 +663,13 @@ export default function App() {
             </Fragment>
           );
         }) : "No venues match these filters."}
+        {matchingCourts.some(court => court.towerHamlets) && (
+          <small className="courtside-credit">
+            Tower Hamlets availability adapted from{" "}
+            <a href="https://api.premiertennis.co.uk/openactive">Courtside Hubs CIC</a>
+            {" · "}<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+          </small>
+        )}
       </div>
     </div>
   );

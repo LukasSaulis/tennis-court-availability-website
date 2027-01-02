@@ -4,10 +4,13 @@
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./src/worker/index");
-		durableNamespaces: "WeatherCache";
+		durableNamespaces: "WeatherCache" | "CourtsideCache";
 	}
 	interface Env {
+		COURTSIDE_INTERVAL_MINUTES: string;
+		COURTSIDE_RESYNC: string;
 		WEATHER: DurableObjectNamespace<import("./src/worker/index").WeatherCache>;
+		COURTSIDE: DurableObjectNamespace<import("./src/worker/index").CourtsideCache>;
 	}
 }
 interface Env extends Cloudflare.Env {}
