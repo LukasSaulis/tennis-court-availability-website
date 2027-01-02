@@ -280,7 +280,7 @@ export function Filters({
                 Test
                 <select className="filter-control" value={test ? "yes" : "no"}
                   onChange={event => changeTest(event.target.value === "yes")}
-                  aria-description="Test scans only Barley Lane Rec Ground two days from today, with starts from 10am through 8pm.">
+                  aria-description="Test scans only St Johns Park two days from today, with starts from 10am through 8pm.">
                   <option value="yes">Yes</option>
                   <option value="no">No</option>
                 </select>

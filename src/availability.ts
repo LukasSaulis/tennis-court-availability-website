@@ -8,7 +8,7 @@ export type Mode = "working" | "vacation";
 export const DEFAULT_MODE: Mode = "working";
 export type ScanMode = Mode | "test";
 export const TEST_SCAN = {
-  venueId: "barley_lane_rec_ground",
+  venueId: "st_johns_park",
   daysAhead: 2,
   startTime: "10:00",
   endTime: "20:00",

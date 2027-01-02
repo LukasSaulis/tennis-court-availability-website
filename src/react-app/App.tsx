@@ -233,12 +233,12 @@ const towerHamletsOptions: Option[] = [
 
 const defaultSelectedIndoors = indoorsOptions.map((o) => o.value);
 const defaultSelectedFloodlights = floodlightsOptions.map((o) => o.value);
-const defaultSelectedTravelDistances = ["< 30m", "30m - 45m", "45m - 1h"];
-const defaultSelectedTravelDifficulties = ["Easy"];
+const defaultSelectedTravelDistances = travelDistanceOptions.map((o) => o.value);
+const defaultSelectedTravelDifficulties = travelDifficultyOptions.map((o) => o.value);
 const defaultSelectedTravelPrices = travelPriceOptions.map((o) => o.value);
-const defaultSelectedFree = ["Yes"];
-const defaultSelectedCourtQualities = ["Great", "Good", "Unconfirmed"];
-const defaultSelectedTowerHamlets = towerHamletsOptions.map((o) => o.value);
+const defaultSelectedFree = freeOptions.map((o) => o.value);
+const defaultSelectedCourtQualities = courtQualityOptions.map((o) => o.value);
+const defaultSelectedTowerHamlets = ["Yes"];
 
 const SCRAPEABLE_VENUE_IDS = COURTS.map((court) => court.id);
 const TEST_COURTS = COURTS.filter((court) => court.id === TEST_SCAN.venueId);

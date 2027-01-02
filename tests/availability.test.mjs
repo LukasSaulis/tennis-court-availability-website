@@ -20,62 +20,62 @@ function oneCourt(dates, times, status = "available") {
   return dates.flatMap(date => times.map(time => ({ date, time, status, court: "Court 1", price: 5 })));
 }
 
-function mockBarleyLane(t) {
-  return t.mock.method(globalThis, "fetch", async (url) => {
-    if (!url.includes("GetVenueSessions")) return new Response("Book up to 7 days in advance");
-    const Sessions = [{ Category: 0, StartTime: 9 * 60, EndTime: 22 * 60, Interval: 60 }];
-    return Response.json({ Resources: [{ Name: "Court 1", Days: [{ Sessions }] }] });
-  });
+function mockStJohnsPark(t, dates) {
+  const times = Array.from({ length: 13 }, (_, i) => String(9 + i).padStart(2, "0") + ":00");
+  return cachedCourts(t, { st_johns_park: { courtCount: 1, slots: oneCourt(dates, times) } });
 }
 
-test("Test defaults to Barley Lane only, two London calendar days ahead, overriding Working and venue filters", async (t) => {
+test("Test defaults to St Johns Park only, two London calendar days ahead, overriding Working and venue filters", async (t) => {
   // Sunday night UTC is already Monday in London. Two days ahead crosses into July.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-28T23:30:00Z") });
-  const upstream = mockBarleyLane(t);
-  const request = new Request("https://test.local/api/availability?mode=working&venues=st_johns_park,west_ham_park&days=14", {
+  const env = mockStJohnsPark(t, ["2026-07-01"]);
+  const upstream = t.mock.method(globalThis, "fetch", assert.fail);
+  const request = new Request("https://test.local/api/availability?mode=working&venues=barley_lane_rec_ground,wapping_gardens&days=14", {
     headers: { Accept: AVAILABILITY_STREAM },
   });
   const progress = [];
-  const grid = await readAvailability(await worker.fetch(request), (event) => progress.push(event));
-  assert.deepEqual(progress, [{ type: "venue", venue_id: "barley_lane_rec_ground", status: "success" }]);
-  assert.deepEqual(grid.venue_scan_status, { barley_lane_rec_ground: "success" });
+  const grid = await readAvailability(await worker.fetch(request, env), (event) => progress.push(event));
+  assert.deepEqual(progress, [{ type: "venue", venue_id: "st_johns_park", status: "success" }]);
+  assert.deepEqual(grid.venue_scan_status, { st_johns_park: "success" });
   assert.deepEqual(grid.days.map((day) => day.date), ["2026-07-01"]);
   const expected = Array.from({ length: 11 }, (_, i) => `${10 + i}:00`);
   assert.deepEqual(grid.slots.map((slot) => slot.time), expected);
   assert.deepEqual(grid.venue_slots.map((slot) => slot.time), expected);
-  assert.ok(grid.venue_slots.every((slot) => slot.venue_id === "barley_lane_rec_ground" && slot.date === "2026-07-01"));
-  const urls = upstream.mock.calls.map((call) => call.arguments[0]);
-  assert.ok(urls.every((url) => url.includes("BarleyLaneRecGround") && url.includes("2026-07-01")));
-  assert.equal(urls.filter((url) => url.includes("GetVenueSessions")).length, 1);
+  assert.ok(grid.venue_slots.every((slot) => slot.venue_id === "st_johns_park" && slot.date === "2026-07-01"));
+  assert.equal(grid.venue_slots[0].booking_url, "https://tennistowerhamlets.com/book/courts/st-johns-park/2026-07-01#book");
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal(env.fetch.mock.callCount(), 1);
+  assert.equal(env.fetch.mock.calls[0].arguments[0], "https://courtside/snapshot?from=2026-07-01&to=2026-07-01");
 });
 
 test("Test recalculates the target date each refresh and ignores Vacation and invalid venue selections", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T23:59:59Z") });
-  mockBarleyLane(t);
+  const env = mockStJohnsPark(t, ["2027-01-01", "2027-01-02"]);
   const url = "https://test.local/api/availability?test=yes&mode=vacation&venues=unknown&days=8";
-  const first = await (await worker.fetch(new Request(url))).json();
+  const first = await (await worker.fetch(new Request(url), env)).json();
   assert.deepEqual(first.days.map((day) => day.date), ["2027-01-01"]);
   assert.equal(first.slots[0].time, "10:00");
   assert.equal(first.slots.at(-1).time, "20:00");
   t.mock.timers.tick(1000);
-  const next = await (await worker.fetch(new Request(url))).json();
+  const next = await (await worker.fetch(new Request(url), env)).json();
   assert.deepEqual(next.days.map((day) => day.date), ["2027-01-02"]);
+  assert.equal(next.venue_slots[0].date, "2027-01-02");
 });
 
 test("Test slot details are restricted to the same venue, date and inclusive start times", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
-  const upstream = mockBarleyLane(t);
+  const env = mockStJohnsPark(t, ["2026-12-16"]);
   async function details(date, time) {
-    const url = `https://test.local/api/slot-details?test=yes&venues=st_johns_park&mode=working&date=${date}&time=${time}`;
-    const result = await (await worker.fetch(new Request(url))).json();
+    const url = `https://test.local/api/slot-details?test=yes&venues=wapping_gardens&mode=working&date=${date}&time=${time}`;
+    const result = await (await worker.fetch(new Request(url), env)).json();
     return result.venues.map((venue) => venue.venue_id);
   }
   assert.deepEqual(await details("2026-12-15", "18:00"), []);
   assert.deepEqual(await details("2026-12-16", "09:59"), []);
   assert.deepEqual(await details("2026-12-16", "20:01"), []);
-  assert.equal(upstream.mock.callCount(), 0);
-  assert.deepEqual(await details("2026-12-16", "10:00"), ["barley_lane_rec_ground"]);
-  assert.deepEqual(await details("2026-12-16", "20:00"), ["barley_lane_rec_ground"]);
+  assert.equal(env.fetch.mock.callCount(), 0);
+  assert.deepEqual(await details("2026-12-16", "10:00"), ["st_johns_park"]);
+  assert.deepEqual(await details("2026-12-16", "20:00"), ["st_johns_park"]);
 });
 
 test("Working defaults to 18:00 on London weekdays and keeps the entire weekend", async (t) => {
